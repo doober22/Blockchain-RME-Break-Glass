@@ -1,0 +1,75 @@
+export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+export type AuditRole = "observer" | "patient" | "clinician" | "auditor";
+
+export interface IndexedRecord {
+  recordId: string;
+  patient: string;
+  facilityId: string;
+  ciphertextHash: string;
+  categoryCode: number;
+  active: boolean;
+}
+
+export interface IndexedRequest {
+  requestId: string;
+  patient: string;
+  clinician: string;
+  facilityId: string;
+  recordIds: string[];
+  reasonCode: number;
+  createdAt: number;
+  expiresAt: number;
+  activatedAt: number;
+  status: number;
+}
+
+export interface AuditEvent {
+  id: string;
+  name: string;
+  blockNumber: string;
+  blockHash: string;
+  transactionHash: string;
+  logIndex: number;
+  timestamp: number;
+  args: Record<string, JsonValue>;
+  record?: IndexedRecord;
+  request?: IndexedRequest;
+}
+
+export interface IndexDomain {
+  chainId: number;
+  genesisHash: string;
+  registry: string;
+  controller: string;
+  registryTransaction: string;
+  controllerTransaction: string;
+}
+
+export interface AuditSnapshot {
+  schemaVersion: 1;
+  domain: IndexDomain;
+  lastBlock: string;
+  lastBlockHash: string | null;
+  updatedAt: number;
+  events: AuditEvent[];
+}
+
+export interface LedgerSource {
+  identity(): Promise<{ chainId: number; genesisHash: string }>;
+  head(): Promise<{ number: bigint; hash: string }>;
+  block(number: bigint): Promise<{ hash: string; timestamp: number }>;
+  events(from: bigint, to: bigint): Promise<AuditEvent[]>;
+}
+
+export interface AuditReader {
+  workspace(query: { role: AuditRole; account?: string; page?: number; limit?: number; search?: string }): Workspace;
+}
+
+export interface Workspace {
+  domain: IndexDomain;
+  status: { lastBlock: string; updatedAt: number; stale: boolean; error: string | null };
+  stats: { records: number; events: number; requests: number; activeRequests: number };
+  records: { items: IndexedRecord[]; total: number; page: number; pages: number };
+  history: { items: AuditEvent[]; total: number; page: number; pages: number };
+  notifications: { items: AuditEvent[]; total: number };
+}

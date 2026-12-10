@@ -1,0 +1,155 @@
+import { createWalletGuard, parseDeploymentManifest, parseVerificationArtifacts, type Eip1193Provider } from "./integration.ts";
+import { createWorkspaceView, shortId } from "./workspace.ts";
+import { createTransactionController } from "./transactions.ts";
+
+export async function mountWalletPage(config: {
+  document: Document;
+  provider?: Eip1193Provider;
+  fetchImpl: typeof fetch;
+  storage?: Pick<Storage, "getItem" | "setItem">;
+}) {
+  const { document, provider, fetchImpl } = config;
+  const element = (id: string) => {
+    const node = document.getElementById(id);
+    if (!node) throw new Error(`Missing page element: ${id}`);
+    return node;
+  };
+  const connectButton = element("connect-wallet") as HTMLButtonElement;
+  const blocked = element("network-blocked");
+  const verified = element("network-ok");
+  const walletMenu = element("wallet-menu") as HTMLDetailsElement;
+  const workspace = createWorkspaceView({ document, fetchImpl, storage: config.storage });
+  let disposed = false;
+  let teardown = () => workspace.destroy();
+  const dispose = () => { disposed = true; teardown(); };
+  document.defaultView?.addEventListener("pagehide", dispose, { once: true });
+  const friendlyError = (error: unknown) => {
+    const message = error instanceof Error ? error.message : "";
+    if (/Expected Besu chain ID/.test(message)) return "Jaringan wallet tidak sesuai. Pilih Besu Lokal (1337), lalu hubungkan kembali.";
+    if (/wallet_disconnected/.test(message)) return "Wallet terputus. Hubungkan kembali untuk membuka ruang kerja pribadi.";
+    if (/bytecode|artifact|registry reference|deployment|genesis/i.test(message)) return "Identitas kontrak tidak sesuai deployment. Periksa build, manifest, dan jaringan Besu.";
+    if (/Wallet changed/.test(message)) return "Wallet berubah saat verifikasi. Hubungkan kembali akun yang ingin digunakan.";
+    if (/HTTP|RPC|fetch|unavailable/i.test(message)) return "Koneksi Besu belum tersedia. Periksa jaringan lokal, lalu hubungkan kembali.";
+    return message || "Verifikasi gagal. Periksa koneksi wallet dan Besu.";
+  };
+  const showBlocked = (reason: string) => {
+    blocked.style.display = "block";
+    blocked.hidden = false;
+    blocked.textContent = reason;
+    verified.style.display = "none";
+    verified.hidden = true;
+  };
+  const clearWallet = () => {
+    for (const id of ["wallet-account", "wallet-chain", "wallet-roles", "wallet-credential"]) element(id).textContent = "—";
+    walletMenu.hidden = true;
+    walletMenu.open = false;
+    connectButton.hidden = false;
+    element("transaction-status").hidden = true;
+  };
+  connectButton.disabled = true;
+  showBlocked("Memuat konfigurasi dan kontrak...");
+
+  try {
+    async function publicJson(path: string) {
+      const response = await fetchImpl(path, { cache: "no-store" });
+      if (!response.ok) throw new Error(`Public asset unavailable: ${path}`);
+      return response.json();
+    }
+    const [settings, rawManifest, rawArtifacts] = await Promise.all([
+      publicJson("/frontend-config.json"), publicJson("/deployments/1337.json"), publicJson("/verification/contracts.json"),
+    ]);
+    if (disposed) return undefined;
+    const manifest = parseDeploymentManifest(rawManifest);
+    const artifacts = parseVerificationArtifacts(rawArtifacts);
+    if (typeof settings.rpcUrl !== "string" || typeof settings.gatewayUrl !== "string") throw new Error("Invalid frontend configuration");
+    element("rpc-url").textContent = settings.rpcUrl;
+    element("gateway-url").textContent = settings.gatewayUrl;
+    element("genesis-hash").textContent = manifest.genesisHash;
+    element("registry-address").textContent = manifest.contracts.ParticipantRegistry;
+    element("controller-address").textContent = manifest.contracts.MedicalAccessController;
+    if (!provider) throw new Error("MetaMask tidak terdeteksi di browser.");
+
+    const guard = createWalletGuard({ provider, manifest, artifacts, rpcUrl: settings.rpcUrl, fetchImpl });
+    const transactions = createTransactionController({ provider, guard, rpcUrl: settings.rpcUrl, onChange(state) {
+      const toast = element("transaction-status");
+      if (state.account && element("wallet-account").textContent !== state.account) { toast.hidden = true; return; }
+      toast.hidden = state.status === "idle";
+      const messages = {
+        idle: "", awaiting_signature: "Menunggu tanda tangan wallet…", submitted: "Transaksi dikirim. Menunggu konfirmasi…",
+        confirmed: "Transaksi terkonfirmasi.", rejected: "Permintaan tanda tangan dibatalkan.",
+        reverted: "Transaksi gagal dieksekusi oleh kontrak.", failed: "Transaksi belum dikirim. Periksa wallet dan jaringan.",
+      };
+      toast.textContent = state.message ?? messages[state.status];
+    } });
+    let generation = 0;
+    let destroyed = false;
+    let connected = false;
+    async function refresh(requestAccounts = false) {
+      if (destroyed) return;
+      const current = ++generation;
+      connectButton.disabled = true;
+      clearWallet();
+      workspace.setProfile();
+      showBlocked("Memverifikasi wallet, bytecode, dan deployment...");
+      try {
+        const status = await (requestAccounts ? guard.connect() : guard.inspect());
+        if (current !== generation || destroyed) return;
+        element("wallet-account").textContent = status.account;
+        element("wallet-short").textContent = shortId(status.account);
+        element("wallet-chain").textContent = String(status.verified.rpcChainId);
+        element("wallet-roles").textContent = status.participant.eligibleRoles.join(", ") || "Tidak ada role eligible";
+        element("wallet-credential").textContent = status.participant.exists
+          ? `${status.participant.active ? "Aktif" : "Nonaktif"}; validUntil ${status.participant.validUntil}` : "Belum terdaftar";
+        workspace.setProfile(status.participant);
+        connected = true;
+        walletMenu.hidden = false;
+        connectButton.hidden = true;
+        blocked.style.display = "none";
+        verified.style.display = "block";
+        blocked.hidden = true;
+        verified.hidden = false;
+        verified.textContent = "Wallet dan deployment terverifikasi pada chain 1337.";
+      } catch (error) {
+        if (current === generation && !destroyed) showBlocked(friendlyError(error));
+      } finally {
+        if (current === generation && !destroyed) connectButton.disabled = false;
+      }
+    }
+    const connect = () => { void refresh(true); };
+    const invalidate = () => { if (connected) void refresh(false); };
+    const disconnect = () => {
+      generation += 1;
+      connected = false;
+      clearWallet();
+      workspace.setProfile();
+      connectButton.disabled = false;
+      showBlocked("Tampilan umum. Hubungkan wallet untuk ruang kerja pribadi.");
+    };
+    connectButton.addEventListener("click", connect);
+    provider.on?.("chainChanged", invalidate);
+    provider.on?.("accountsChanged", invalidate);
+    element("disconnect-wallet").addEventListener("click", disconnect);
+    showBlocked("Hubungkan MetaMask untuk memverifikasi wallet dan deployment.");
+    connectButton.disabled = false;
+    teardown = () => {
+      destroyed = true;
+      generation += 1;
+      connectButton.removeEventListener("click", connect);
+      element("disconnect-wallet").removeEventListener("click", disconnect);
+      provider.removeListener?.("chainChanged", invalidate);
+      provider.removeListener?.("accountsChanged", invalidate);
+      guard.destroy();
+      workspace.destroy();
+      document.defaultView?.removeEventListener("pagehide", dispose);
+    };
+    return {
+      guard, refresh, transactions,
+      destroy: dispose,
+    };
+  } catch (error) {
+    if (disposed) return undefined;
+    clearWallet();
+    showBlocked(error instanceof Error ? error.message : "Frontend initialization failed");
+    return undefined;
+  }
+}

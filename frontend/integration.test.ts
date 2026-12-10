@@ -22,139 +22,19 @@ import {
   assertBesuChainId,
   createWalletGuard,
   parseDeploymentManifest,
+  parseVerificationArtifacts,
   validateIntegration,
   verifyLiveDeployment,
   type DeploymentManifest,
   type Eip1193Provider,
 } from "./integration.ts";
 import { createFrontendServer } from "./server.ts";
+import { createMockRpcTransport, verificationArtifacts } from "./test-support.ts";
 
 const bytes32 = (value: number): Hex => toHex(value, { size: 32 });
 const CLINICIAN_ROLE = keccak256(toHex("CLINICIAN_ROLE"));
 const committedManifestPath = fileURLToPath(new URL("../smart-contract/deployments/1337.json", import.meta.url));
 
-const simulatedAbi = parseAbi([
-  "function registry() view returns (address)",
-  "function isEligible(address account, bytes32 role) view returns (bool)",
-  "function getParticipant(address account) view returns ((bool exists,bytes32 facilityId,bool active,uint64 validUntil))",
-]);
-
-function createMockRpcTransport(config: {
-  manifest: DeploymentManifest;
-  chainIdHex?: string;
-  genesisHash?: Hex;
-  missingBytecodeFor?: "ParticipantRegistry" | "MedicalAccessController";
-  revertedReceiptFor?: "ParticipantRegistry" | "MedicalAccessController";
-  wrongRegistryWiring?: boolean;
-  eligibleClinician?: Address;
-  clinicianFacility?: Hex;
-}) {
-  const chainIdHex = config.chainIdHex ?? BESU_CHAIN_ID_HEX;
-  const genesisHash = config.genesisHash ?? config.manifest.genesisHash;
-  const facilityId = config.clinicianFacility ?? bytes32(2);
-
-  return custom({
-    async request({ method, params }) {
-      if (method === "eth_chainId") return chainIdHex;
-      if (method === "eth_getBlockByNumber") {
-        const [tag] = params as [string];
-        const isGenesis = tag === "0x0";
-        return {
-          number: isGenesis ? "0x0" : "0x10",
-          hash: isGenesis ? genesisHash : bytes32(16),
-          parentHash: isGenesis ? bytes32(0) : genesisHash,
-          nonce: "0x0000000000000000",
-          sha3Uncles: bytes32(0),
-          logsBloom: `0x${"00".repeat(256)}`,
-          transactionsRoot: bytes32(0),
-          stateRoot: bytes32(0),
-          receiptsRoot: bytes32(0),
-          miner: "0x0000000000000000000000000000000000000000",
-          difficulty: "0x0",
-          totalDifficulty: "0x0",
-          extraData: "0x",
-          size: "0x200",
-          gasLimit: toHex(30_000_000n),
-          gasUsed: "0x0",
-          timestamp: toHex(1_700_000_000n),
-          transactions: [],
-          uncles: [],
-          baseFeePerGas: toHex(1_000_000_000n),
-        };
-      }
-      if (method === "eth_getCode") {
-        const [addr] = params as [Address];
-        const target = getAddress(addr);
-        if (
-          (config.missingBytecodeFor === "ParticipantRegistry" &&
-            target === config.manifest.contracts.ParticipantRegistry) ||
-          (config.missingBytecodeFor === "MedicalAccessController" &&
-            target === config.manifest.contracts.MedicalAccessController)
-        ) {
-          return "0x";
-        }
-        return "0x6080604052348015600e575f5ffd5b50603e80601a5f395ff3fe";
-      }
-      if (method === "eth_getTransactionReceipt") {
-        const [hash] = params as [Hex];
-        const lower = hash.toLowerCase();
-        const isRegistry = lower === config.manifest.deploymentTransactions.ParticipantRegistry;
-        const contractName = isRegistry ? "ParticipantRegistry" : "MedicalAccessController";
-        const reverted = config.revertedReceiptFor === contractName;
-        return {
-          transactionHash: hash,
-          transactionIndex: "0x0",
-          blockHash: bytes32(1),
-          blockNumber: "0x1",
-          from: config.manifest.deployer,
-          to: null,
-          cumulativeGasUsed: toHex(1_000_000n),
-          gasUsed: toHex(1_000_000n),
-          contractAddress: config.manifest.contracts[contractName],
-          logs: [],
-          logsBloom: `0x${"00".repeat(256)}`,
-          status: reverted ? "0x0" : "0x1",
-          effectiveGasPrice: toHex(1_000_000_000n),
-          type: "0x2",
-        };
-      }
-      if (method === "eth_call") {
-        const [call] = params as [{ to: Address; data: Hex }];
-        const decoded = decodeFunctionData({ abi: simulatedAbi, data: call.data });
-        if (decoded.functionName === "registry") {
-          const wired = config.wrongRegistryWiring
-            ? "0x9999999999999999999999999999999999999999"
-            : config.manifest.contracts.ParticipantRegistry;
-          return encodeFunctionResult({ abi: simulatedAbi, functionName: "registry", result: wired });
-        }
-        if (decoded.functionName === "isEligible") {
-          const [account, role] = decoded.args as [Address, Hex];
-          const ok =
-            config.eligibleClinician !== undefined &&
-            getAddress(account) === getAddress(config.eligibleClinician) &&
-            role.toLowerCase() === CLINICIAN_ROLE.toLowerCase();
-          return encodeFunctionResult({ abi: simulatedAbi, functionName: "isEligible", result: ok });
-        }
-        if (decoded.functionName === "getParticipant") {
-          const [account] = decoded.args as [Address];
-          const isClinician =
-            config.eligibleClinician !== undefined && getAddress(account) === getAddress(config.eligibleClinician);
-          return encodeFunctionResult({
-            abi: simulatedAbi,
-            functionName: "getParticipant",
-            result: {
-              exists: isClinician,
-              facilityId: isClinician ? facilityId : bytes32(0),
-              active: isClinician,
-              validUntil: isClinician ? 1_700_003_600n : 0n,
-            },
-          });
-        }
-      }
-      throw new Error(`Unhandled RPC method: ${method}`);
-    },
-  });
-}
 
 test("manifest validator accepts schemaVersion 1 1337.json and rejects legacy or malformed manifests", async () => {
   const rawManifest = JSON.parse(await readFile(committedManifestPath, "utf8"));
@@ -207,6 +87,7 @@ test("live deployment verifier checks genesis hash, deployed bytecode, receipts,
   const manifest = parseDeploymentManifest(rawManifest);
 
   const verified = await verifyLiveDeployment({
+        artifacts: verificationArtifacts,
     manifest,
     walletChainId: BESU_CHAIN_ID_HEX,
     transport: createMockRpcTransport({ manifest }),
@@ -218,6 +99,7 @@ test("live deployment verifier checks genesis hash, deployed bytecode, receipts,
   await assert.rejects(
     () =>
       verifyLiveDeployment({
+        artifacts: verificationArtifacts,
         manifest,
         walletChainId: "0x1",
         transport: createMockRpcTransport({ manifest }),
@@ -228,6 +110,7 @@ test("live deployment verifier checks genesis hash, deployed bytecode, receipts,
   await assert.rejects(
     () =>
       verifyLiveDeployment({
+        artifacts: verificationArtifacts,
         manifest,
         transport: createMockRpcTransport({ manifest, genesisHash: bytes32(999) }),
       }),
@@ -237,6 +120,7 @@ test("live deployment verifier checks genesis hash, deployed bytecode, receipts,
   await assert.rejects(
     () =>
       verifyLiveDeployment({
+        artifacts: verificationArtifacts,
         manifest,
         transport: createMockRpcTransport({ manifest, missingBytecodeFor: "MedicalAccessController" }),
       }),
@@ -246,6 +130,7 @@ test("live deployment verifier checks genesis hash, deployed bytecode, receipts,
   await assert.rejects(
     () =>
       verifyLiveDeployment({
+        artifacts: verificationArtifacts,
         manifest,
         transport: createMockRpcTransport({ manifest, revertedReceiptFor: "ParticipantRegistry" }),
       }),
@@ -255,11 +140,37 @@ test("live deployment verifier checks genesis hash, deployed bytecode, receipts,
   await assert.rejects(
     () =>
       verifyLiveDeployment({
+        artifacts: verificationArtifacts,
         manifest,
         transport: createMockRpcTransport({ manifest, wrongRegistryWiring: true }),
       }),
     /registry reference does not match/i,
   );
+});
+
+test("deployment verification rejects nonempty altered code, wrong immutables, build hashes, and constructors", async () => {
+  const manifest = parseDeploymentManifest(JSON.parse(await readFile(committedManifestPath, "utf8")));
+  for (const name of ["ParticipantRegistry", "MedicalAccessController"] as const) {
+    await assert.rejects(verifyLiveDeployment({
+      manifest, artifacts: verificationArtifacts,
+      transport: createMockRpcTransport({ manifest, changedBytecodeFor: name }),
+    }), /deployed bytecode does not match/);
+  }
+  await assert.rejects(verifyLiveDeployment({
+    manifest, artifacts: verificationArtifacts,
+    transport: createMockRpcTransport({ manifest, wrongImmutable: true }),
+  }), /deployed bytecode does not match/);
+  await assert.rejects(verifyLiveDeployment({
+    manifest, artifacts: verificationArtifacts,
+    transport: createMockRpcTransport({ manifest, wrongConstructor: true }),
+  }), /deployment transaction does not match/);
+  await assert.rejects(verifyLiveDeployment({
+    manifest: { ...manifest, artifactHashes: { ...manifest.artifactHashes, ParticipantRegistry: bytes32(999) } },
+    artifacts: verificationArtifacts, transport: createMockRpcTransport({ manifest }),
+  }), /compiled artifact hash does not match/);
+  const malformed = structuredClone(verificationArtifacts);
+  malformed.MedicalAccessController.immutableReferences = { invalid: [{ start: -1, length: 32 }] };
+  assert.throws(() => parseVerificationArtifacts(malformed), /immutable reference bounds/);
 });
 
 test("wallet guard blocks wrong networks on chainChanged, tracks participant roles, and signs gateway challenges", async (t) => {
@@ -296,6 +207,7 @@ test("wallet guard blocks wrong networks on chainChanged, tracks participant rol
   };
 
   const guard = createWalletGuard({
+    artifacts: verificationArtifacts,
     provider,
     manifest,
     transport: createMockRpcTransport({
@@ -318,11 +230,12 @@ test("wallet guard blocks wrong networks on chainChanged, tracks participant rol
   assert.equal(guard.getState().blocked, true);
   await assert.rejects(() => guard.guardBeforeAction(), /Expected Besu chain ID 1337/);
 
-  // Switching back to 0x539 restores access.
+  // Switching back still requires deployment re-verification.
   walletChainId = BESU_CHAIN_ID_HEX;
   emit("chainChanged", BESU_CHAIN_ID_HEX);
-  assert.equal(guard.getState().blocked, false);
+  assert.equal(guard.getState().blocked, true);
   await assert.doesNotReject(() => guard.guardBeforeAction());
+  assert.equal(guard.getState().blocked, false);
 
   // Signed gateway challenge & record delivery flow through the wallet guard.
   const expectedAccessId = bytes32(777);
@@ -373,6 +286,74 @@ test("wallet guard blocks wrong networks on chainChanged, tracks participant rol
   await assert.rejects(() => guard.guardBeforeAction(), /wallet_disconnected/);
 });
 
+test("wallet changes during asynchronous deployment verification invalidate the connection", async (t) => {
+  const manifest = parseDeploymentManifest(JSON.parse(await readFile(committedManifestPath, "utf8")));
+  let account = "0x2222222222222222222222222222222222222222";
+  const listeners = new Set<(payload: unknown) => void>();
+  const provider: Eip1193Provider = {
+    async request({ method }) { return method === "eth_chainId" ? "0x539" : [account]; },
+    on(event, listener) { if (event === "accountsChanged") listeners.add(listener); },
+    removeListener(event, listener) { if (event === "accountsChanged") listeners.delete(listener); },
+  };
+  let release!: () => void;
+  let ready!: () => void;
+  const blocked = new Promise<void>((resolve) => { release = resolve; });
+  const started = new Promise<void>((resolve) => { ready = resolve; });
+  const rpc = createMockRpcTransport({ manifest })({ retryCount: 0 });
+  let delayed = false;
+  const guard = createWalletGuard({
+    manifest, provider, artifacts: verificationArtifacts,
+    transport: custom({ async request(args) {
+      if (args.method === "eth_getCode" && !delayed) {
+        delayed = true;
+        ready();
+        await blocked;
+      }
+      return rpc.request(args);
+    } }),
+  });
+  t.after(() => guard.destroy());
+  const connection = guard.connect();
+  await started;
+  account = "0x3333333333333333333333333333333333333333";
+  for (const listener of listeners) listener([account]);
+  release();
+  await assert.rejects(connection, /Wallet changed during deployment verification/);
+  assert.equal(guard.getState().blocked, true);
+});
+
+test("wallet change while signing prevents submitting the gateway read", async (t) => {
+  const manifest = parseDeploymentManifest(JSON.parse(await readFile(committedManifestPath, "utf8")));
+  let account = "0x2222222222222222222222222222222222222222";
+  const listeners = new Set<(payload: unknown) => void>();
+  let readSubmitted = false;
+  const provider: Eip1193Provider = {
+    async request({ method }) {
+      if (method === "eth_chainId") return "0x539";
+      if (method === "personal_sign") {
+        account = "0x3333333333333333333333333333333333333333";
+        for (const listener of listeners) listener([account]);
+        return `0x${"11".repeat(65)}`;
+      }
+      return [account];
+    },
+    on(event, listener) { if (event === "accountsChanged") listeners.add(listener); },
+    removeListener(event, listener) { if (event === "accountsChanged") listeners.delete(listener); },
+  };
+  const guard = createWalletGuard({
+    manifest, provider, artifacts: verificationArtifacts, transport: createMockRpcTransport({ manifest }),
+    fetchImpl: async (input) => {
+      if (String(input).endsWith("/records/read")) readSubmitted = true;
+      return new Response(JSON.stringify({ nonce: bytes32(555), message: "synthetic challenge" }), { status: 201 });
+    },
+  });
+  t.after(() => guard.destroy());
+  await assert.rejects(guard.signGatewayRead({
+    gatewayOrigin: "http://127.0.0.1:8080", recordId: bytes32(10), mode: 1, grantId: 1n,
+  }), /Wallet changed while signing/);
+  assert.equal(readSubmitted, false);
+});
+
 test("frontend HTTP server serves only the public skeleton, validated manifest, and ABIs with no-store headers", async (t) => {
   const server = createFrontendServer();
   server.listen(0, "127.0.0.1");
@@ -387,7 +368,20 @@ test("frontend HTTP server serves only the public skeleton, validated manifest, 
   assert.equal(indexRes.headers.get("cache-control"), "no-store");
   assert.equal(indexRes.headers.get("x-content-type-options"), "nosniff");
   const html = await indexRes.text();
-  assert.match(html, /RME Break-Glass Access Control/);
+  assert.match(html, /Akses rekam medis/);
+  assert.match(html, /src="\/assets\/browser.js"/);
+  assert.doesNotMatch(html, /function verifyWalletNetwork/);
+  const bundle = await fetch(`${baseUrl}/assets/browser.js`);
+  assert.equal(bundle.status, 200);
+  assert.match(bundle.headers.get("content-type") ?? "", /javascript/);
+  assert.ok((await bundle.text()).length > 100);
+  const compiled = await fetch(`${baseUrl}/verification/contracts.json`);
+  assert.equal(compiled.status, 200);
+  const publicArtifacts = await compiled.json() as Record<string, object>;
+  assert.deepEqual(Object.keys(publicArtifacts.ParticipantRegistry!).sort(), ["bytecode", "deployedBytecode", "immutableReferences"]);
+  for (const path of ["/frontend/.env", "/smart-contract/artifacts/contracts/ParticipantRegistry.sol/ParticipantRegistry.json", "/assets/../.env"]) {
+    assert.equal((await fetch(`${baseUrl}${path}`)).status, 404);
+  }
 
   const manifestRes = await fetch(`${baseUrl}/deployments/1337.json`);
   assert.equal(manifestRes.status, 200);

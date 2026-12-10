@@ -1,0 +1,5 @@
+{
+  "extends": "../smart-contract/tsconfig.json",
+  "compilerOptions": { "typeRoots": ["../smart-contract/node_modules/@types"] },
+  "include": ["*.ts"]
+}

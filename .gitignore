@@ -24,3 +24,4 @@ smart-contract/deployments/*.pending.json
 smart-contract/deployments/*.lock
 /gateway/.runtime/
 /oracle/.runtime/
+/audit/.runtime/

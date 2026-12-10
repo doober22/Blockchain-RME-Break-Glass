@@ -1,6 +1,7 @@
 import {
   createPublicClient,
   defineChain,
+  encodeAbiParameters,
   getAddress,
   http,
   isAddress,
@@ -35,6 +36,64 @@ export interface VerifiedDeployment {
   genesisHash: Hash;
   blockNumber: bigint;
   blockTimestamp: bigint;
+}
+
+export interface VerificationArtifact {
+  bytecode: Hex;
+  deployedBytecode: Hex;
+  immutableReferences: Record<string, { start: number; length: number }[]>;
+}
+
+export type VerificationArtifacts = Record<ContractName, VerificationArtifact>;
+
+export function parseVerificationArtifacts(value: unknown): VerificationArtifacts {
+  if (!isObject(value)) throw new Error("Invalid contract verification artifacts");
+  const result = {} as VerificationArtifacts;
+  for (const name of ["ParticipantRegistry", "MedicalAccessController"] as const) {
+    const artifact = value[name];
+    if (!isObject(artifact) || typeof artifact.bytecode !== "string" || typeof artifact.deployedBytecode !== "string"
+      || !/^0x(?:[0-9a-fA-F]{2})+$/.test(artifact.bytecode)
+      || !/^0x(?:[0-9a-fA-F]{2})+$/.test(artifact.deployedBytecode)
+      || !isObject(artifact.immutableReferences)) throw new Error(`Invalid ${name} verification artifact`);
+    const references: VerificationArtifact["immutableReferences"] = {};
+    const ranges: { start: number; length: number }[] = [];
+    for (const [id, entries] of Object.entries(artifact.immutableReferences)) {
+      if (!Array.isArray(entries) || entries.length === 0) throw new Error(`Invalid ${name} immutable references`);
+      references[id] = entries.map((entry: unknown) => {
+        if (!isObject(entry) || !Number.isSafeInteger(entry.start) || !Number.isSafeInteger(entry.length)
+          || (entry.start as number) < 0 || entry.length !== 32
+          || ((entry.start as number) + 32) * 2 > (artifact.deployedBytecode as string).length - 2) {
+          throw new Error(`Invalid ${name} immutable reference bounds`);
+        }
+        const range = { start: entry.start as number, length: 32 };
+        ranges.push(range);
+        return range;
+      });
+    }
+    ranges.sort((a, b) => a.start - b.start);
+    if (ranges.some((range, index) => index > 0 && range.start < ranges[index - 1]!.start + 32)
+      || (name === "ParticipantRegistry" && Object.keys(references).length !== 0)
+      || (name === "MedicalAccessController" && Object.keys(references).length !== 1)) {
+      throw new Error(`Unsupported ${name} immutable layout`);
+    }
+    result[name] = {
+      bytecode: artifact.bytecode.toLowerCase() as Hex,
+      deployedBytecode: artifact.deployedBytecode.toLowerCase() as Hex,
+      immutableReferences: references,
+    };
+  }
+  return result;
+}
+
+export function expectedRuntimeCode(name: ContractName, artifact: VerificationArtifact, manifest: DeploymentManifest): Hex {
+  let code = artifact.deployedBytecode.slice(2);
+  const registryWord = manifest.contracts.ParticipantRegistry.slice(2).toLowerCase().padStart(64, "0");
+  for (const entries of Object.values(artifact.immutableReferences)) {
+    for (const { start, length } of entries) {
+      code = code.slice(0, start * 2) + registryWord + code.slice((start + length) * 2);
+    }
+  }
+  return `0x${code}`;
 }
 
 export type ApplicationRoleName = "PATIENT_ROLE" | "CLINICIAN_ROLE" | "AUDITOR_ROLE" | "ORACLE_ROLE" | "GATEWAY_ROLE";
@@ -196,11 +255,12 @@ export function createFrontendPublicClient(rpcUrl = "http://127.0.0.1:8545", cus
 
 /**
  * Verifies the deployment manifest against the live Besu RPC:
- * chain ID 1337, genesis hash, non-empty deployed bytecode, successful deployment receipts,
+ * chain ID 1337, genesis hash, compiled creation/runtime bytecode, deployment transactions/receipts,
  * and MedicalAccessController -> ParticipantRegistry wiring.
  */
 export async function verifyLiveDeployment(config: {
   manifest: unknown;
+  artifacts: VerificationArtifacts;
   walletChainId?: unknown;
   rpcUrl?: string;
   transport?: Transport;
@@ -209,6 +269,7 @@ export async function verifyLiveDeployment(config: {
     assertBesuChainId(config.walletChainId);
   }
   const manifest = parseDeploymentManifest(config.manifest);
+  const artifacts = parseVerificationArtifacts(config.artifacts);
   const client = createFrontendPublicClient(config.rpcUrl, config.transport);
   const rpcChainId = await client.getChainId();
   assertBesuChainId(rpcChainId);
@@ -224,12 +285,20 @@ export async function verifyLiveDeployment(config: {
   for (const name of ["ParticipantRegistry", "MedicalAccessController"] as const) {
     const address = manifest.contracts[name];
     const txHash = manifest.deploymentTransactions[name];
-    const [code, receipt] = await Promise.all([
+    const artifact = artifacts[name];
+    if (keccak256(artifact.bytecode) !== manifest.artifactHashes[name]) {
+      throw new Error(`${name} compiled artifact hash does not match the deployment manifest`);
+    }
+    const [code, receipt, transaction] = await Promise.all([
       client.getCode({ address }),
       client.getTransactionReceipt({ hash: txHash }),
+      client.getTransaction({ hash: txHash }),
     ]);
     if (!code || code === "0x" || code.length <= 2) {
       throw new Error(`${name} has no deployed bytecode at ${address}`);
+    }
+    if (code.toLowerCase() !== expectedRuntimeCode(name, artifact, manifest)) {
+      throw new Error(`${name} deployed bytecode does not match the compiled artifact`);
     }
     if (
       receipt.status !== "success" ||
@@ -238,6 +307,14 @@ export async function verifyLiveDeployment(config: {
       getAddress(receipt.from) !== manifest.deployer
     ) {
       throw new Error(`${name} deployment receipt does not match manifest metadata`);
+    }
+    const constructorArgument = name === "ParticipantRegistry" ? manifest.initialAdmin : manifest.contracts.ParticipantRegistry;
+    const expectedInput = artifact.bytecode + encodeAbiParameters([{ type: "address" }], [constructorArgument]).slice(2);
+    if (transaction.to !== null || getAddress(transaction.from) !== manifest.deployer
+      || transaction.input.toLowerCase() !== expectedInput.toLowerCase()
+      || transaction.hash.toLowerCase() !== txHash || receipt.transactionHash.toLowerCase() !== txHash
+      || transaction.blockHash !== receipt.blockHash || transaction.blockNumber !== receipt.blockNumber) {
+      throw new Error(`${name} deployment transaction does not match compiled bytecode and constructor arguments`);
     }
   }
 
@@ -266,23 +343,27 @@ export async function verifyLiveDeployment(config: {
 export function createWalletGuard(config: {
   provider: Eip1193Provider;
   manifest: unknown;
+  artifacts: VerificationArtifacts;
   rpcUrl?: string;
   transport?: Transport;
   fetchImpl?: typeof fetch;
 }) {
   const parsedManifest = parseDeploymentManifest(config.manifest);
+  const artifacts = parseVerificationArtifacts(config.artifacts);
   const client = createFrontendPublicClient(config.rpcUrl, config.transport);
   const fetchFn = config.fetchImpl ?? fetch;
 
+  let walletRevision = 0;
   let currentAccount: Address | null = null;
   let currentChainIdHex: string | null = null;
   let networkBlockedReason: string | null = "wallet_not_connected";
 
   const onChainChanged = (chainId: unknown) => {
+    walletRevision += 1;
     try {
       assertBesuChainId(chainId);
       currentChainIdHex = BESU_CHAIN_ID_HEX;
-      if (currentAccount) networkBlockedReason = null;
+      networkBlockedReason = "wallet_verification_required";
     } catch (error) {
       currentChainIdHex = typeof chainId === "string" ? chainId : String(chainId);
       networkBlockedReason = error instanceof Error ? error.message : "wrong_network";
@@ -290,6 +371,7 @@ export function createWalletGuard(config: {
   };
 
   const onAccountsChanged = (accounts: unknown) => {
+    walletRevision += 1;
     if (!Array.isArray(accounts) || accounts.length === 0 || typeof accounts[0] !== "string") {
       currentAccount = null;
       networkBlockedReason = "wallet_disconnected";
@@ -298,7 +380,7 @@ export function createWalletGuard(config: {
     try {
       currentAccount = readAddress(accounts[0], "wallet account");
       if (currentChainIdHex === BESU_CHAIN_ID_HEX) {
-        networkBlockedReason = null;
+        networkBlockedReason = "wallet_verification_required";
       }
     } catch {
       currentAccount = null;
@@ -316,16 +398,23 @@ export function createWalletGuard(config: {
     ]);
     onChainChanged(walletChainId);
     onAccountsChanged(accounts);
-    if (networkBlockedReason || !currentAccount) {
+    if (currentChainIdHex !== BESU_CHAIN_ID_HEX || !currentAccount) {
       throw new Error(networkBlockedReason ?? "Wallet is not connected to Besu chain 1337");
     }
+    const revision = walletRevision;
+    const account = currentAccount;
     const verified = await verifyLiveDeployment({
+      artifacts,
       manifest: parsedManifest,
       walletChainId,
       rpcUrl: config.rpcUrl,
       transport: config.transport,
     });
-    return { account: currentAccount, verified };
+    if (revision !== walletRevision || account !== currentAccount) {
+      throw new Error("Wallet changed during deployment verification; reconnect before continuing");
+    }
+    networkBlockedReason = null;
+    return { account, verified };
   }
 
   async function readParticipantStatus(account: Address): Promise<WalletParticipantStatus> {
@@ -358,6 +447,16 @@ export function createWalletGuard(config: {
     };
   }
 
+  async function inspect() {
+    const { account, verified } = await guardBeforeAction();
+    const revision = walletRevision;
+    const participant = await readParticipantStatus(account);
+    if (revision !== walletRevision || account !== currentAccount) {
+      throw new Error("Wallet changed during credential verification; reconnect before continuing");
+    }
+    return { account, verified, participant };
+  }
+
   return {
     getState() {
       return {
@@ -369,6 +468,7 @@ export function createWalletGuard(config: {
       };
     },
     guardBeforeAction,
+    inspect,
     async connect(): Promise<{
       account: Address;
       verified: VerifiedDeployment;
@@ -376,9 +476,7 @@ export function createWalletGuard(config: {
     }> {
       const requested = await config.provider.request({ method: "eth_requestAccounts" });
       onAccountsChanged(requested);
-      const { account, verified } = await guardBeforeAction();
-      const participant = await readParticipantStatus(account);
-      return { account, verified, participant };
+      return inspect();
     },
     async signGatewayRead(input: {
       gatewayOrigin: string;
@@ -409,7 +507,9 @@ export function createWalletGuard(config: {
       const { nonce, message } = (await challengeRes.json()) as { nonce: Hash; message: string };
 
       // Re-verify wallet network before signing the challenge.
-      await guardBeforeAction();
+      const signingState = await guardBeforeAction();
+      if (signingState.account !== account) throw new Error("Wallet changed before signing; request a new challenge");
+      const signingRevision = walletRevision;
       const signature = await config.provider.request({
         method: "personal_sign",
         params: [message, account],
@@ -417,6 +517,10 @@ export function createWalletGuard(config: {
       if (typeof signature !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(signature)) {
         throw new Error("Wallet did not return a valid 65-byte signature");
       }
+
+      if (walletRevision !== signingRevision) throw new Error("Wallet changed while signing; request a new challenge");
+      const signedState = await guardBeforeAction();
+      if (signedState.account !== account) throw new Error("Wallet changed after signing; request a new challenge");
 
       const readRes = await fetchFn(`${origin}/records/read`, {
         method: "POST",
