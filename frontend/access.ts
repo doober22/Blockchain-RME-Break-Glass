@@ -13,19 +13,26 @@ const abi = parseAbi([
   "function getRequest(uint256 requestId) view returns ((bool exists,address patient,address clinician,bytes32 requesterFacilityId,bytes32 encounterId,uint16 reasonCode,bytes32 evidenceCommitment,bytes32 requestHash,uint64 requestedDuration,uint64 createdAt,uint64 decisionDeadline,uint64 activatedAt,uint64 expiresAt,uint8 status,bytes32 attestationHash))",
   "function getEffectiveStatus(uint256 requestId) view returns (uint8)",
   "function getRequestRecords(uint256 requestId) view returns (bytes32[])",
+  "function submitReview(uint256 requestId, uint8 verdict, bytes32 reportCommitment)",
+  "function getReview(uint256 requestId) view returns ((bool exists,address reviewer,uint8 verdict,bytes32 reportCommitment,uint64 reviewedAt))",
+  "function isReviewOverdue(uint256 requestId) view returns (bool)",
 ]);
 
-export type AccessAction = "grant" | "revoke" | "request" | "close" | "status" | "read";
+export type AccessAction = "grant" | "revoke" | "request" | "close" | "status" | "read" | "review";
 export type AccessRole = "observer" | "patient" | "clinician" | "auditor";
 type Fields = Record<string, string>;
 type Session = { profile: WalletParticipantStatus; role: AccessRole; signal: AbortSignal };
 type Result = {
   message: string;
   payload?: Uint8Array;
-  request?: { id: string; recordIds: readonly Hash[]; canClose: boolean; canRead: boolean };
+  request?: {
+    id: string; recordIds: readonly Hash[]; canClose: boolean; canRead: boolean;
+    canReview?: boolean; reviewDetails?: [string, string][];
+  };
 };
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const requestStatuses = ["Menunggu keputusan oracle", "Ditolak", "Aktif", "Ditutup", "Kedaluwarsa"];
+const verdictLabels = ["Valid", "Dugaan penyalahgunaan"];
 const date = (seconds: bigint) => new Date(Number(seconds) * 1_000).toLocaleString("id-ID", {
   dateStyle: "medium", timeStyle: "medium",
 });
@@ -75,6 +82,10 @@ export function createAccessActions(config: {
       && (session.role !== "clinician" || !current.participant.eligibleRoles.includes("CLINICIAN_ROLE"))) {
       throw new Error("Aksi ini memerlukan kredensial tenaga medis yang aktif.");
     }
+    if ((action === "review" || session.role === "auditor")
+      && (session.role !== "auditor" || !current.participant.eligibleRoles.includes("AUDITOR_ROLE"))) {
+      throw new Error("Aksi ini memerlukan kredensial auditor yang aktif.");
+    }
     return current;
   }
 
@@ -123,11 +134,13 @@ export function createAccessActions(config: {
           "Permintaan terkonfirmasi dan menunggu keputusan oracle. ID permintaan akan muncul di riwayat.");
       }
       case "close":
+      case "review":
       case "status": {
         const requestId = id(fields.id);
         const args = [requestId] as const;
         const request = await client.readContract({ ...atHead, functionName: "getRequest", args });
-        if (!request.exists || (!same(request.patient, account) && !same(request.clinician, account))) {
+        const auditor = session.role === "auditor";
+        if (!request.exists || (!auditor && !same(request.patient, account) && !same(request.clinician, account))) {
           throw new Error("Permintaan tidak ditemukan untuk wallet ini.");
         }
         if (action === "close") {
@@ -135,17 +148,51 @@ export function createAccessActions(config: {
           const reason = integer(fields.reason, "Kode penutupan", 65_534n, 0n);
           return send("closeEmergency", [requestId, Number(reason)], "Penutupan akses darurat terkonfirmasi.");
         }
+        const activated = request.status === 2 || request.status === 3;
+        const isRequester = same(request.clinician, account);
+        const review = auditor ? await client.readContract({ ...atHead, functionName: "getReview", args }) : undefined;
+        if (action === "review") {
+          if (isRequester) throw new Error("Auditor tidak dapat meninjau permintaannya sendiri.");
+          if (!activated) throw new Error("Permintaan belum pernah diaktifkan.");
+          if (review?.exists) throw new Error("Tinjauan untuk permintaan ini sudah tercatat.");
+          const verdict = integer(fields.verdict, "Hasil tinjauan", 1n, 0n);
+          const commitment = hash(fields.commitment, "Komitmen laporan");
+          const success = verdict === 1n && request.status === 2
+            ? "Dugaan penyalahgunaan terkonfirmasi. Kontrak menutup grant yang masih aktif."
+            : "Tinjauan terkonfirmasi. Periksa status untuk melihat hasil yang tercatat.";
+          return send("submitReview", [requestId, Number(verdict), commitment], success);
+        }
         const [status, recordIds] = await Promise.all([
           client.readContract({ ...atHead, functionName: "getEffectiveStatus", args }),
           client.readContract({ ...atHead, functionName: "getRequestRecords", args }),
         ]);
         const time = status === 0 ? ` · Batas keputusan ${date(request.decisionDeadline)}`
           : status === 2 ? ` · Berlaku hingga ${date(request.expiresAt)}` : "";
+        let reviewDetails: [string, string][] | undefined;
+        if (auditor) {
+          const overdue = activated && !review?.exists
+            && await client.readContract({ ...atHead, functionName: "isReviewOverdue", args });
+          const due = request.activatedAt + 86_400n;
+          reviewDetails = [
+            ["Pasien", request.patient], ["Tenaga medis pemohon", request.clinician],
+            ["Fasilitas pemohon", request.requesterFacilityId],
+            ["Komitmen bukti", request.evidenceCommitment], ["Hash atestasi oracle", request.attestationHash],
+            ["Tinjauan", review?.exists ? verdictLabels[review.verdict] ?? "Hasil tidak dikenal"
+              : !activated ? "Belum memenuhi syarat" : overdue ? "Terlambat" : "Belum ditinjau"],
+          ];
+          if (activated) reviewDetails.push(["Target tinjauan", date(due)]);
+          if (review?.exists) reviewDetails.push(
+            ["Auditor", review.reviewer], ["Komitmen laporan", review.reportCommitment],
+            ["Waktu tinjauan", `${date(review.reviewedAt)}${review.reviewedAt >= due ? " · Terlambat" : ""}`],
+          );
+        }
         return {
           message: `Permintaan #${requestId} · ${requestStatuses[status] ?? "Status tidak dikenal"}${time}`,
           request: {
-            id: fields.id, recordIds, canClose: request.status === 2,
+            id: fields.id, recordIds, canClose: !auditor && request.status === 2,
             canRead: status === 2 && session.role === "clinician" && same(request.clinician, account),
+            canReview: auditor && activated && !isRequester && !review?.exists,
+            reviewDetails,
           },
         };
       }

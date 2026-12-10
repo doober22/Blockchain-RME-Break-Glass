@@ -222,6 +222,7 @@ details[open] > summary .expand-icon { transform: rotate(180deg); }
 .access-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 #access-next:not(:empty) { display: grid; justify-items: start; gap: 8px; }
 #access-next label { width: 100%; }
+.review-detail { width: 100%; padding: 0; }
 .access-body textarea:focus-visible { outline: 2px solid #e8e8e8; outline-offset: 3px; }
 #access-payload pre {
   max-height: 28rem;

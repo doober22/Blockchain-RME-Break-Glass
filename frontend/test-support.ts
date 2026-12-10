@@ -5,6 +5,7 @@ export const verificationArtifacts = await loadVerificationArtifacts();
 const bytes32 = (value: number): Hex => toHex(value, { size: 32 });
 const CLINICIAN_ROLE = keccak256(toHex("CLINICIAN_ROLE"));
 const PATIENT_ROLE = keccak256(toHex("PATIENT_ROLE"));
+const AUDITOR_ROLE = keccak256(toHex("AUDITOR_ROLE"));
 
 const simulatedAbi = parseAbi([
   "function registry() view returns (address)",
@@ -24,6 +25,7 @@ export function createMockRpcTransport(config: {
   wrongConstructor?: boolean;
   eligibleClinician?: Address;
   eligiblePatient?: Address;
+  eligibleAuditor?: Address;
   clinicianFacility?: Hex;
 }) {
   const chainIdHex = config.chainIdHex ?? BESU_CHAIN_ID_HEX;
@@ -124,13 +126,14 @@ export function createMockRpcTransport(config: {
         }
         if (decoded.functionName === "isEligible") {
           const [account, role] = decoded.args as [Address, Hex];
-          const eligible = role === CLINICIAN_ROLE ? config.eligibleClinician : role === PATIENT_ROLE ? config.eligiblePatient : undefined;
+          const eligible = role === CLINICIAN_ROLE ? config.eligibleClinician : role === PATIENT_ROLE ? config.eligiblePatient
+            : role === AUDITOR_ROLE ? config.eligibleAuditor : undefined;
           const ok = eligible !== undefined && getAddress(account) === getAddress(eligible);
           return encodeFunctionResult({ abi: simulatedAbi, functionName: "isEligible", result: ok });
         }
         if (decoded.functionName === "getParticipant") {
           const [account] = decoded.args as [Address];
-          const exists = [config.eligibleClinician, config.eligiblePatient]
+          const exists = [config.eligibleClinician, config.eligiblePatient, config.eligibleAuditor]
             .some((eligible) => eligible && getAddress(account) === getAddress(eligible));
           return encodeFunctionResult({
             abi: simulatedAbi,

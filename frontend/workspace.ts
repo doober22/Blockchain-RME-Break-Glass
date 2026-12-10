@@ -1,14 +1,16 @@
-import type { AuditEvent, AuditRole, IndexedRecord, Workspace } from "../audit/types.ts";
+import type { AuditEvent, AuditReviewItem, AuditRole, IndexedRecord, Workspace } from "../audit/types.ts";
 import type { WalletParticipantStatus } from "./integration.ts";
 import type { AccessAction } from "./access.ts";
 
-type View = "overview" | "records" | "history" | "notifications";
+type View = "overview" | "records" | "history" | "notifications" | "reviews";
 const views: Record<View, { title: string; description: string }> = {
   overview: { title: "Ringkasan", description: "Metadata, izin, dan riwayat dalam satu ruang kerja." },
   records: { title: "Rekam medis", description: "Telusuri metadata rekam medis. Buka baris untuk detail." },
   history: { title: "Riwayat akses", description: "Jejak aktivitas yang dicatat oleh kontrak konsorsium." },
   notifications: { title: "Notifikasi", description: "Pembaruan permintaan dan penggunaan akses darurat." },
+  reviews: { title: "Tinjauan darurat", description: "Periksa permintaan yang pernah aktif dan prioritaskan tinjauan yang terlambat." },
 };
+const reviewLabels = { overdue: "Terlambat", pending: "Belum ditinjau", reviewed: "Sudah ditinjau" };
 const roleNames = { observer: "Umum", patient: "Pasien", clinician: "Tenaga medis", auditor: "Auditor" };
 const roleIds = { patient: "PATIENT_ROLE", clinician: "CLINICIAN_ROLE", auditor: "AUDITOR_ROLE" } as const;
 const labels: Record<string, string> = {
@@ -169,6 +171,10 @@ export function createWorkspaceView(config: {
     if (requestId && (role === "patient" || role === "clinician")) {
       rowAction(row, "status", "Periksa status permintaan", { id: String(requestId) });
     }
+    const emergencyId = requestId ?? (event.name === "AccessAuthorized" && event.args.mode === 1 ? event.args.grantId : undefined);
+    if (emergencyId && role === "auditor") {
+      rowAction(row, "status", "Periksa status permintaan", { id: String(emergencyId) });
+    }
     row.addEventListener("toggle", () => {
       if (row.open && notification) {
         markRead([event.id]);
@@ -194,6 +200,20 @@ export function createWorkspaceView(config: {
     }
     section.append(header);
     return section;
+  }
+  function reviewRow(item: AuditReviewItem) {
+    const row = node("details", "activity-row");
+    const summary = node("summary", "activity-summary");
+    const label = node("span", "activity-copy");
+    label.append(node("strong", "primary-text", `Permintaan #${item.requestId}`),
+      node("span", "secondary-text", `${item.recordIds.length} rekam medis · ${item.authorizations} otorisasi baca tercatat`));
+    summary.append(label, node("span", "tag", reviewLabels[item.status]), icon("chevron", "expand-icon"));
+    row.append(summary, details([
+      ["Pasien", item.patient], ["Tenaga medis pemohon", item.clinician], ["Fasilitas pemohon", item.facilityId],
+      ["Target tinjauan", new Date(item.reviewDueAt * 1_000).toLocaleString("id-ID")],
+    ]));
+    rowAction(row, "status", "Periksa status permintaan", { id: item.requestId });
+    return retainRow(row, `review:${item.requestId}`, JSON.stringify(item));
   }
   function render() {
     if (!data) return;
@@ -230,6 +250,13 @@ export function createWorkspaceView(config: {
       content.append(grid);
     } else if (view === "records") content.append(records);
     else if (view === "history") content.append(activity);
+    else if (view === "reviews") {
+      const reviews = panel("Daftar tinjauan", `${data.reviews?.total ?? 0} permintaan pernah aktif`);
+      if (!data.reviews?.items.length) {
+        reviews.append(empty("Belum ada permintaan untuk ditinjau", search ? "Coba kata pencarian lain." : "Permintaan muncul setelah diaktifkan."));
+      } else reviews.append(...data.reviews.items.map(reviewRow));
+      content.append(reviews);
+    }
     else {
       const notifications = panel("Pembaruan akses darurat", profile ? `${data.notifications.total} peristiwa, hingga 100 terbaru` : "Notifikasi pribadi",
         profile && data.notifications.items.length ? { label: "Tandai dibaca", run: () => { markRead(data!.notifications.items.map((event) => event.id)); render(); } } : undefined);
@@ -247,7 +274,7 @@ export function createWorkspaceView(config: {
       replacement?.focus({ preventScroll: true });
     }
     previousRows.clear();
-    const paginated = view === "records" ? data.records : data.history;
+    const paginated = view === "reviews" ? data.reviews ?? { pages: 1 } : view === "records" ? data.records : data.history;
     get("page-controls").hidden = view === "overview" || view === "notifications" || paginated.pages <= 1;
     get("page-label").textContent = `Halaman ${page} dari ${paginated.pages}`;
     get<HTMLButtonElement>("previous-page").disabled = page <= 1;
@@ -279,7 +306,7 @@ export function createWorkspaceView(config: {
       if (loading || !data) content.replaceChildren(empty("Data belum tersedia", "Coba perbarui setelah koneksi pulih."));
     }
   }
-  function navigate(next: View) {
+  function setView(next: View) {
     view = next;
     page = 1;
     get("page-title").textContent = views[view].title;
@@ -290,7 +317,15 @@ export function createWorkspaceView(config: {
     for (const button of document.querySelectorAll<HTMLElement>("[data-view]")) {
       if (button.dataset.view === view) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
     }
+  }
+  function navigate(next: View) {
+    if (next === "reviews" && role !== "auditor") return;
+    setView(next);
     void load(true);
+  }
+  function updateRoleView() {
+    get("review-nav").hidden = role !== "auditor";
+    if (role !== "auditor" && view === "reviews") setView("overview");
   }
   for (const button of document.querySelectorAll<HTMLElement>("[data-view]")) {
     button.addEventListener("click", () => navigate(button.dataset.view as View));
@@ -306,6 +341,7 @@ export function createWorkspaceView(config: {
   });
   get("role-select").addEventListener("change", () => {
     role = get<HTMLSelectElement>("role-select").value as AuditRole;
+    updateRoleView();
     config.onProfile?.(profile, role);
     page = 1;
     void load(true);
@@ -320,6 +356,7 @@ export function createWorkspaceView(config: {
       const available: AuditRole[] = next ? (Object.keys(roleIds) as (keyof typeof roleIds)[])
         .filter((key) => next.eligibleRoles.includes(roleIds[key])) : [];
       if (!available.includes(role) || !sameAccount) role = available[0] ?? "observer";
+      updateRoleView();
       const select = get<HTMLSelectElement>("role-select");
       select.replaceChildren(...(available.length ? available : ["observer" as const]).map((key) => {
         const option = node("option", "", roleNames[key]); option.value = key; option.selected = key === role; return option;

@@ -1,7 +1,9 @@
 import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { DeploymentManifest } from "../frontend/integration.ts";
-import type { AuditEvent, AuditRole, AuditSnapshot, IndexDomain, IndexedRecord, IndexedRequest, LedgerSource, Workspace } from "./types.ts";
+import type { AuditEvent, AuditReviewItem, AuditRole, AuditSnapshot, IndexDomain, IndexedRecord, IndexedRequest, LedgerSource, Workspace } from "./types.ts";
+
+const reviewTargetSeconds = 24 * 60 * 60;
 
 export function indexDomain(manifest: DeploymentManifest): IndexDomain {
   return {
@@ -64,6 +66,7 @@ export async function createAuditIndexer(config: {
     if (raw.schemaVersion !== 1 || JSON.stringify(raw.domain) !== JSON.stringify(domain)
       || !/^(?:-1|\d+)$/.test(raw.lastBlock) || !Array.isArray(raw.events)
       || !Number.isSafeInteger(raw.updatedAt) || raw.updatedAt < 0
+      || (raw.lastBlockTimestamp !== undefined && (!Number.isSafeInteger(raw.lastBlockTimestamp) || raw.lastBlockTimestamp < 0))
       || (raw.lastBlock !== "-1" && !/^0x[0-9a-f]{64}$/.test(raw.lastBlockHash ?? ""))
       || raw.events.some((event) => !validEvent(event) || BigInt(event.blockNumber) > BigInt(raw.lastBlock))
       || new Set(raw.events.map((event) => event.id)).size !== raw.events.length) {
@@ -92,8 +95,12 @@ export async function createAuditIndexer(config: {
       const head = await config.source.head();
       const last = BigInt(snapshot.lastBlock);
       if (head.number < last) throw new Error("Audit checkpoint is ahead of the chain; inspect local index state");
-      if (last >= 0n && (await config.source.block(last)).hash.toLowerCase() !== snapshot.lastBlockHash) {
-        throw new Error("Audit checkpoint block hash changed; inspect local index state");
+      if (last >= 0n) {
+        const checkpoint = await config.source.block(last);
+        if (checkpoint.hash.toLowerCase() !== snapshot.lastBlockHash) {
+          throw new Error("Audit checkpoint block hash changed; inspect local index state");
+        }
+        snapshot.lastBlockTimestamp = checkpoint.timestamp;
       }
       for (let from = last + 1n; from <= head.number; from += batchSize) {
         const to = from + batchSize - 1n < head.number ? from + batchSize - 1n : head.number;
@@ -111,7 +118,8 @@ export async function createAuditIndexer(config: {
         const end = await config.source.block(to);
         if (to === head.number && end.hash.toLowerCase() !== head.hash.toLowerCase()) throw new Error("Audit head changed during synchronization");
         const next: AuditSnapshot = {
-          schemaVersion: 1, domain, lastBlock: to.toString(), lastBlockHash: end.hash.toLowerCase(), updatedAt: now(),
+          schemaVersion: 1, domain, lastBlock: to.toString(), lastBlockHash: end.hash.toLowerCase(),
+          lastBlockTimestamp: end.timestamp, updatedAt: now(),
           events: [...seen.values()].sort((a, b) => BigInt(a.blockNumber) === BigInt(b.blockNumber)
             ? a.logIndex - b.logIndex : BigInt(a.blockNumber) < BigInt(b.blockNumber) ? -1 : 1),
         };
@@ -162,6 +170,29 @@ export async function createAuditIndexer(config: {
       };
       const notifications = query.role === "observer" ? [] : history.filter((event) => event.name.startsWith("Emergency")
         || (event.name === "AccessAuthorized" && event.args.mode === 1));
+      let reviews: Workspace["reviews"];
+      if (query.role === "auditor") {
+        const reviewed = new Set<string>();
+        const authorizations = new Map<string, number>();
+        for (const event of history) {
+          if (event.name === "EmergencyReviewed") reviewed.add(String(event.args.requestId));
+          if (event.name === "AccessAuthorized" && event.args.mode === 1) {
+            const id = String(event.args.grantId);
+            authorizations.set(id, (authorizations.get(id) ?? 0) + 1);
+          }
+        }
+        const priority = { overdue: 0, pending: 1, reviewed: 2 };
+        const items = scopedRequests.filter((request) => request.status === 2 || request.status === 3)
+          .map(({ requestId, patient, clinician, facilityId, recordIds, activatedAt }): AuditReviewItem => {
+            const reviewDueAt = activatedAt + reviewTargetSeconds;
+            return {
+              requestId, patient, clinician, facilityId, recordIds, reviewDueAt, authorizations: authorizations.get(requestId) ?? 0,
+              status: reviewed.has(requestId) ? "reviewed" : (snapshot.lastBlockTimestamp ?? 0) >= reviewDueAt ? "overdue" : "pending",
+            };
+          })
+          .sort((a, b) => priority[a.status] - priority[b.status] || a.reviewDueAt - b.reviewDueAt);
+        reviews = paginate(items);
+      }
       return {
         domain,
         status: { lastBlock: snapshot.lastBlock, updatedAt: snapshot.updatedAt,
@@ -169,6 +200,7 @@ export async function createAuditIndexer(config: {
         stats: { records: catalogue.length, events: history.length, requests: scopedRequests.length,
           activeRequests: scopedRequests.filter((request) => request.status === 2 && request.expiresAt > Math.floor(now() / 1_000)).length },
         records: paginate(catalogue), history: paginate(history),
+        ...(reviews && { reviews }),
         notifications: { items: notifications.slice(0, 100), total: notifications.length },
       };
     },

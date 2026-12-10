@@ -32,6 +32,7 @@ export function renderWorkspaceHtml() {
         <button type="button" data-view="overview" aria-current="page">${icons.overview}<span>Ringkasan</span></button>
         <button type="button" data-view="records">${icons.records}<span>Rekam medis</span></button>
         <button type="button" data-view="history">${icons.history}<span>Riwayat akses</span></button>
+        <button type="button" data-view="reviews" id="review-nav" hidden>${icons.records}<span>Tinjauan darurat</span></button>
         <button type="button" data-view="notifications">${icons.bell}<span>Notifikasi</span><span class="nav-count" id="nav-unread" hidden>0</span></button>
       </nav>
       <div class="sidebar-foot"><span class="connection-dot"></span><span>Besu Lokal<small>Jaringan konsorsium · 1337</small></span></div>

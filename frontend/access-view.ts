@@ -9,6 +9,7 @@ const labels: Record<AccessAction, string> = {
   close: "Tutup akses darurat",
   status: "Periksa status permintaan",
   read: "Baca rekam medis",
+  review: "Kirim tinjauan",
 };
 type Field = { name: string; label: string; max?: number; numeric?: boolean; value?: string; multiline?: boolean; type?: string };
 const record: Field = { name: "recordId", label: "ID rekam medis", max: 66 };
@@ -30,10 +31,12 @@ const fields: Record<AccessAction, Field[]> = {
   close: [requestId, { name: "reason", label: "Kode penutupan (0–65.534)", numeric: true, max: 5, value: "0" }],
   status: [requestId],
   read: [record, { ...requestId, label: "ID izin atau permintaan" }],
+  review: [requestId, { name: "commitment", label: "Komitmen laporan (32 byte)", max: 66 }],
 };
 const descriptions: Partial<Record<AccessAction, string>> = {
   request: "Gunakan ID encounter dan komitmen yang disediakan fasilitas. Oracle akan memeriksa permintaan.",
   read: "Pilih jenis akses sesuai ID. Konfirmasikan tanda tangan challenge dari gateway di wallet.",
+  review: "Tinjauan hanya dapat dikirim sekali. Gunakan komitmen laporan dari pemeriksaan di luar chain. Dugaan penyalahgunaan menutup grant yang masih berstatus aktif.",
 };
 
 export function createAccessView(config: {
@@ -113,6 +116,18 @@ export function createAccessView(config: {
       label.append(input);
       fieldset.append(label);
     }
+    if (action === "review") {
+      const label = document.createElement("label");
+      label.textContent = "Hasil tinjauan";
+      const verdict = document.createElement("select");
+      verdict.name = "verdict";
+      verdict.required = true;
+      verdict.add(new Option("Pilih hasil tinjauan", ""));
+      verdict.add(new Option("Valid", "0"));
+      verdict.add(new Option("Dugaan penyalahgunaan", "1"));
+      label.append(verdict);
+      fieldset.append(label);
+    }
     submit.textContent = labels[action];
     updateControls();
   }
@@ -151,6 +166,18 @@ export function createAccessView(config: {
           element.addEventListener("click", run);
           return element;
         };
+        if (request.reviewDetails) {
+          const details = document.createElement("dl");
+          details.className = "detail-grid review-detail";
+          for (const [label, value] of request.reviewDetails) {
+            const term = document.createElement("dt");
+            const description = document.createElement("dd");
+            term.textContent = label;
+            description.textContent = value;
+            details.append(term, description);
+          }
+          nextActions.append(details);
+        }
         if (request.recordIds.length) {
           const scope = document.createElement("label");
           scope.textContent = "Rekam medis dalam permintaan";
@@ -163,6 +190,7 @@ export function createAccessView(config: {
           }));
         }
         if (request.canClose) nextActions.append(button("Siapkan penutupan akses", () => open("close", { id: request.id })));
+        if (request.canReview) nextActions.append(button("Siapkan tinjauan", () => open("review", { id: request.id })));
       }
       if (result.payload && section.open) {
         try {
@@ -250,6 +278,7 @@ export function createAccessView(config: {
       available = [];
       if (role === "patient") available.push("grant", "revoke", "close", "status");
       else if (role === "clinician") available.push("read", "request", "close", "status");
+      else if (role === "auditor") available.push("status", "review");
       else if (role === "observer" && profile?.exists) available.push("revoke", "close", "status");
       section.hidden = !available.length;
       select.replaceChildren(...available.map((action) => new Option(labels[action], action)));

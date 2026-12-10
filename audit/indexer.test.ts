@@ -44,11 +44,12 @@ async function fixture(t: TestContext) {
   let fail = false;
   let fork = false;
   let now = 110_000;
+  let blockTimestamp: number | undefined;
   const calls: [bigint, bigint][] = [];
   const source: LedgerSource = {
     async identity() { if (fail) throw new Error("RPC offline"); return { chainId: 1337, genesisHash: manifest.genesisHash }; },
     async head() { return { number: 7n, hash: hash(fork ? 999 : 8) }; },
-    async block(n) { return { hash: hash(fork ? 999 : Number(n) + 1), timestamp: 100 + Number(n) }; },
+    async block(n) { return { hash: hash(fork ? 999 : Number(n) + 1), timestamp: blockTimestamp ?? 100 + Number(n) }; },
     async events(from, to) { calls.push([from, to]); return logs.filter((item) => BigInt(item.blockNumber) >= from && BigInt(item.blockNumber) <= to); },
   };
   const statePath = join(directory, "index.json");
@@ -59,6 +60,7 @@ async function fixture(t: TestContext) {
     await rm(directory, { recursive: true, force: true });
   });
   return { index, source, statePath, calls, setLogs(value: AuditEvent[]) { logs = value; },
+    setBlockTimestamp(value: number) { blockTimestamp = value; },
     fail(value: boolean) { fail = value; }, fork() { fork = true; }, advanceTime() { now += 16_000; } };
 }
 
@@ -91,6 +93,25 @@ test("restart resumes the persisted block without duplicating events or notifica
     assert.equal(restarted.workspace({ role: "observer" }).notifications.total, before.notifications.total);
     assert.equal(f.calls.length, 0);
   } finally { await restarted.close(); }
+});
+
+test("auditor queue uses the chain timestamp at the review deadline and counts only emergency authorizations", async (t) => {
+  const due = 104 + 86_400;
+  for (const [timestamp, reviewed, expected] of [
+    [due - 1, false, "pending"], [due, false, "overdue"], [due + 1, true, "reviewed"],
+  ] as const) {
+    const f = await fixture(t);
+    f.setBlockTimestamp(timestamp);
+    const logs = events().filter((entry) => reviewed || entry.name !== "EmergencyReviewed");
+    logs.push(event(7, "AccessAuthorized", { recordId, mode: 0, grantId: "1" }, 1));
+    f.setLogs(logs);
+    await f.index.sync();
+    assert.equal(f.index.workspace({ role: "observer" }).reviews, undefined);
+    const row = f.index.workspace({ role: "auditor", account: address(13) }).reviews?.items[0];
+    assert.equal(row?.status, expected);
+    assert.equal(row?.reviewDueAt, due);
+    assert.equal(row?.authorizations, 1);
+  }
 });
 
 test("deduplicates identical logs and rejects conflicting duplicates before persisting their batch", async (t) => {

@@ -30,15 +30,18 @@ async function pageFixture(t: TestContext, alteredCode = false, withGateway = fa
   const patient = "0x1111111111111111111111111111111111111111" as const;
   const clinicianSigner = privateKeyToAccount(generatePrivateKey());
   const clinician = clinicianSigner.address;
+  const auditor = "0x3333333333333333333333333333333333333333";
   const abi = JSON.parse(await readFile(new URL("../smart-contract/abi/MedicalAccessController.json", import.meta.url), "utf8")) as Abi;
   const rpcUrl = "http://127.0.0.1:8545";
-  const rpc = createMockRpcTransport({ manifest, eligibleClinician: clinician, eligiblePatient: patient,
+  const rpc = createMockRpcTransport({ manifest, eligibleClinician: clinician, eligiblePatient: patient, eligibleAuditor: auditor,
     ...(alteredCode ? { changedBytecodeFor: "MedicalAccessController" as const } : {}),
   })({ retryCount: 0 });
   const queries: { role: AuditRole; account?: string }[] = [];
   let apiFail = false;
   let grantBlocked = false;
   let requestStatus = 2;
+  let reviewVerdict: number | undefined;
+  let selfReview = false;
   const submissions: { name: string; args: readonly unknown[]; from: string }[] = [];
   const delivered: { mode: number; id: bigint }[] = [];
   const allowedOrigins: string[] = [];
@@ -100,6 +103,11 @@ async function pageFixture(t: TestContext, alteredCode = false, withGateway = fa
         stats: { records: 20, requests: 1, activeRequests: 1, events: 1 },
         records: { items: filtered.slice((page - 1) * 12, page * 12), total: filtered.length, page, pages: Math.max(1, Math.ceil(filtered.length / 12)) },
         history: { items: [notification], total: 1, page: 1, pages: 1 },
+        reviews: query.role === "auditor" ? {
+          items: [{ requestId: "5", patient, clinician, facilityId: hash(2), recordIds: [hash(100)],
+            reviewDueAt: 1_700_086_400, status: reviewVerdict === undefined ? "overdue" : "reviewed", authorizations: 1 }],
+          total: 1, page: 1, pages: 1,
+        } : undefined,
         notifications: { items: query.role === "observer" ? [] : [notification], total: query.role === "observer" ? 0 : 1 },
       };
     },
@@ -134,6 +142,10 @@ async function pageFixture(t: TestContext, alteredCode = false, withGateway = fa
         assert.equal(tx.to.toLowerCase(), manifest.contracts.MedicalAccessController.toLowerCase());
         const decoded = decodeFunctionData({ abi, data: tx.data });
         submissions.push({ name: decoded.functionName, args: decoded.args ?? [], from: tx.from });
+        if (decoded.functionName === "submitReview") {
+          reviewVerdict = Number(decoded.args?.[1]);
+          if (reviewVerdict === 1) requestStatus = 3;
+        }
         return hash(800 + submissions.length);
       }
       if (method === "personal_sign") {
@@ -159,11 +171,15 @@ async function pageFixture(t: TestContext, alteredCode = false, withGateway = fa
         const values: Record<string, unknown> = {
           getConsent: { exists: true, patient, clinician, recordId: hash(100), createdAt: 1_699_999_999n, expiresAt: 1_700_000_999n, revoked: false },
           getRequest: {
-            exists: true, patient, clinician, requesterFacilityId: hash(2), encounterId: hash(300), reasonCode: 1,
+            exists: true, patient, clinician: selfReview ? auditor : clinician, requesterFacilityId: hash(2), encounterId: hash(300), reasonCode: 1,
             evidenceCommitment: hash(301), requestHash: hash(302), requestedDuration: 900n, createdAt: 1_699_999_999n,
-            decisionDeadline: 1_700_000_119n, activatedAt: 1_700_000_000n, expiresAt: 1_700_000_900n, status: 2, attestationHash: hash(303),
+            decisionDeadline: 1_700_000_119n, activatedAt: 1_700_000_000n, expiresAt: 1_700_000_900n,
+            status: requestStatus === 4 ? 2 : requestStatus, attestationHash: hash(303),
           },
           getEffectiveStatus: requestStatus, getRequestRecords: [hash(100)],
+          getReview: { exists: reviewVerdict !== undefined, reviewer: auditor, verdict: reviewVerdict ?? 0,
+            reportCommitment: hash(900), reviewedAt: 1_700_086_401n },
+          isReviewOverdue: true,
         };
         if (functionName in values) result = encodeFunctionResult({ abi, functionName, result: values[functionName] });
       }
@@ -206,7 +222,8 @@ async function pageFixture(t: TestContext, alteredCode = false, withGateway = fa
   await boot();
   const element = (id: string) => dom.window.document.getElementById(id)!;
   return {
-    element, queries, storage, reload: boot, patient, clinician, submissions, delivered, gatewayUrl,
+    element, queries, storage, reload: boot, patient, clinician, auditor, submissions, delivered, gatewayUrl,
+    setSelfReview(value: boolean) { selfReview = value; },
     denyGateway() { grantBlocked = true; },
     setRequestStatus(value: number) { requestStatus = value; },
     action(name: string, values: Record<string, string>) {
@@ -383,4 +400,47 @@ test("served clinician form signs real HTTP gateway challenges for both modes an
   assert.equal(page.element("access-panel").hidden, true);
   assert.equal(page.element("access-result").textContent, "");
   assert.equal(page.element("access-payload").textContent, "");
+});
+
+test("auditor reviews an activated request from the queue and sees the final verdict", async (t) => {
+  const page = await pageFixture(t);
+  assert.equal(page.element("review-nav").hidden, true);
+  page.setAccounts([page.auditor]);
+  page.click("connect-wallet");
+  await waitFor(() => !page.element("review-nav").hidden, "eligible auditor sees review navigation");
+  page.navigate("reviews");
+  await waitFor(() => /Permintaan #5/.test(page.element("workspace-content").textContent!), "queue loads");
+  assert.match(page.element("workspace-content").textContent!, /Terlambat/);
+  assert.match(page.element("workspace-content").textContent!, /1 otorisasi baca tercatat/);
+  page.action("status", { id: "5" });
+  await waitFor(() => /Komitmen bukti/.test(page.element("access-next").textContent!), "verified request details are displayed");
+  assert.match(page.element("access-next").textContent!, /Siapkan tinjauan/);
+  assert.doesNotMatch(page.element("access-next").textContent!, /pembacaan darurat/);
+  const fields = { id: "5", verdict: "1", commitment: hash(900) };
+  page.action("review", { ...fields, commitment: hash(0) });
+  await waitFor(() => /heksadesimal nonnol/.test(page.element("access-result").textContent!), "zero commitment is rejected");
+  page.setSelfReview(true);
+  page.action("review", fields);
+  await waitFor(() => /permintaannya sendiri/.test(page.element("access-result").textContent!), "self-review is rejected");
+  page.setSelfReview(false);
+  page.setRequestStatus(0);
+  page.action("review", fields);
+  await waitFor(() => /belum pernah diaktifkan/.test(page.element("access-result").textContent!), "unactivated request is rejected");
+  assert.equal(page.submissions.length, 0);
+  page.setRequestStatus(4);
+  page.action("review", fields);
+  await waitFor(() => /Dugaan penyalahgunaan terkonfirmasi/.test(page.element("access-result").textContent!), "confirmed review of expired stored-active grant");
+  assert.deepEqual(page.submissions.map(({ name, args }) => [name, args]), [["submitReview", [5n, 1, hash(900)]]]);
+  await waitFor(() => /Sudah ditinjau/.test(page.element("workspace-content").textContent!), "queue refreshes");
+  page.action("status", { id: "5" });
+  await waitFor(() => /Dugaan penyalahgunaan/.test(page.element("access-next").textContent!), "review verdict is displayed");
+  assert.match(page.element("access-result").textContent!, /Ditutup/);
+  assert.match(page.element("access-next").textContent!, /Terlambat/);
+  page.action("review", fields);
+  await waitFor(() => /sudah tercatat/.test(page.element("access-result").textContent!), "duplicate review is rejected");
+  assert.equal(page.submissions.length, 1);
+  page.setAccounts([]);
+  assert.equal(page.element("review-nav").hidden, true);
+  assert.equal(page.element("access-panel").hidden, true);
+  assert.equal(page.element("page-title").textContent, "Ringkasan");
 });

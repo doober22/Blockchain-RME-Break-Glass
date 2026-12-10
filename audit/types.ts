@@ -50,8 +50,20 @@ export interface AuditSnapshot {
   domain: IndexDomain;
   lastBlock: string;
   lastBlockHash: string | null;
+  lastBlockTimestamp?: number;
   updatedAt: number;
   events: AuditEvent[];
+}
+
+export interface AuditReviewItem {
+  requestId: string;
+  patient: string;
+  clinician: string;
+  facilityId: string;
+  recordIds: string[];
+  reviewDueAt: number;
+  status: "pending" | "overdue" | "reviewed";
+  authorizations: number;
 }
 
 export interface LedgerSource {
@@ -71,5 +83,6 @@ export interface Workspace {
   stats: { records: number; events: number; requests: number; activeRequests: number };
   records: { items: IndexedRecord[]; total: number; page: number; pages: number };
   history: { items: AuditEvent[]; total: number; page: number; pages: number };
+  reviews?: { items: AuditReviewItem[]; total: number; page: number; pages: number };
   notifications: { items: AuditEvent[]; total: number };
 }
