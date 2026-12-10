@@ -4,39 +4,89 @@ import { readFile } from "node:fs/promises";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { JSDOM } from "jsdom";
+import { decodeFunctionData, encodeFunctionResult, type Abi, type Hex } from "viem";
+import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
 import { createFrontendServer } from "./server.ts";
 import { parseDeploymentManifest, type Eip1193Provider } from "./integration.ts";
 import { createMockRpcTransport } from "./test-support.ts";
 import type { AuditRole, Workspace } from "../audit/types.ts";
+import { createGateway } from "../gateway/http.ts";
+import { mkdtemp, unlink, rmdir } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { ReadDenied } from "../gateway/chain.ts";
 
-const hash = (n: number) => `0x${n.toString(16).padStart(64, "0")}`;
+const hash = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}`;
 async function waitFor(predicate: () => boolean, description: string) {
   const deadline = Date.now() + 5_000;
   while (!predicate() && Date.now() < deadline) await delay(10);
   assert.ok(predicate(), description);
 }
 
-async function pageFixture(t: TestContext, alteredCode = false) {
+async function pageFixture(t: TestContext, alteredCode = false, withGateway = false) {
   const manifest = parseDeploymentManifest(JSON.parse(await readFile(
     new URL("../smart-contract/deployments/1337.json", import.meta.url), "utf8",
   )));
-  const clinician = "0x2222222222222222222222222222222222222222" as const;
+  const patient = "0x1111111111111111111111111111111111111111" as const;
+  const clinicianSigner = privateKeyToAccount(generatePrivateKey());
+  const clinician = clinicianSigner.address;
+  const abi = JSON.parse(await readFile(new URL("../smart-contract/abi/MedicalAccessController.json", import.meta.url), "utf8")) as Abi;
   const rpcUrl = "http://127.0.0.1:8545";
-  const rpc = createMockRpcTransport({ manifest, eligibleClinician: clinician,
+  const rpc = createMockRpcTransport({ manifest, eligibleClinician: clinician, eligiblePatient: patient,
     ...(alteredCode ? { changedBytecodeFor: "MedicalAccessController" as const } : {}),
   })({ retryCount: 0 });
   const queries: { role: AuditRole; account?: string }[] = [];
   let apiFail = false;
+  let grantBlocked = false;
+  let requestStatus = 2;
+  const submissions: { name: string; args: readonly unknown[]; from: string }[] = [];
+  const delivered: { mode: number; id: bigint }[] = [];
+  const allowedOrigins: string[] = [];
+  let gatewayUrl = "http://127.0.0.1:8080";
+  if (withGateway) {
+    const directory = await mkdtemp(join(tmpdir(), "rme-frontend-"));
+    const auditPath = join(directory, "delivery.jsonl");
+    const gateway = createGateway({
+      gateway: manifest.deployer, controller: manifest.contracts.MedicalAccessController,
+      origin: () => gatewayUrl, frontendOrigins: allowedOrigins, auditPath,
+      chain: {
+        async check() {
+          if (grantBlocked) throw new ReadDenied("denied");
+          return { exists: true, active: true, patient, facilityId: hash(2), categoryCode: 1, ciphertextHash: hash(212) };
+        },
+        async submit(scope) {
+          assert.ok(scope.mode !== undefined && scope.grantId !== undefined);
+          delivered.push({ mode: scope.mode, id: scope.grantId });
+          return hash(765);
+        },
+        async confirm() {},
+      },
+      store: {
+        async put() { throw new Error("Read test must not write the record store"); },
+        async open() { return Buffer.from('{"synthetic":true,"note":"<script>synthetic</script>"}'); },
+      },
+    });
+    gateway.listen(0, "127.0.0.1");
+    await once(gateway, "listening");
+    const address = gateway.address();
+    assert.ok(address && typeof address !== "string");
+    gatewayUrl = `http://127.0.0.1:${address.port}`;
+    t.after(async () => {
+      await new Promise<void>((resolve, reject) => gateway.close((error) => error ? reject(error) : resolve()));
+      await unlink(auditPath).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
+      await rmdir(directory);
+    });
+  }
   const notification = {
     id: `${hash(999)}:0`, name: "EmergencyResolved", blockNumber: "24", blockHash: hash(24),
     transactionHash: hash(999), logIndex: 0, timestamp: 1_700_000_000,
-    args: { requestId: "1", approved: true, clinician, patient: "0x1111111111111111111111111111111111111111" },
+    args: { requestId: "1", approved: true, clinician: clinician.toLowerCase(), patient },
   };
   const records = Array.from({ length: 20 }, (_, i) => ({
-    recordId: hash(100 + i), patient: "0x1111111111111111111111111111111111111111", facilityId: hash(2),
+    recordId: hash(100 + i), patient, facilityId: hash(2),
     ciphertextHash: hash(200 + i), categoryCode: i + 1, active: true,
   }));
-  const server = createFrontendServer({ rpcUrl, audit: {
+  const server = createFrontendServer({ rpcUrl, gatewayUrl, audit: {
     workspace(query): Workspace {
       queries.push(query);
       if (apiFail) throw new Error("Temporary audit failure");
@@ -67,6 +117,7 @@ async function pageFixture(t: TestContext, alteredCode = false) {
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
+  allowedOrigins.push(base);
   const html = await (await fetch(base)).text();
   const bundlePath = html.match(/<script src="([^"]+)" defer>/)?.[1];
   assert.equal(bundlePath, "/assets/browser.js");
@@ -75,9 +126,21 @@ async function pageFixture(t: TestContext, alteredCode = false) {
   let accounts: string[] = [clinician];
   const listeners = new Map<string, Set<(payload: unknown) => void>>();
   const provider: Eip1193Provider = {
-    async request({ method }) {
+    async request({ method, params }) {
       if (method === "eth_chainId") return walletChain;
       if (method === "eth_accounts" || method === "eth_requestAccounts") return accounts;
+      if (method === "eth_sendTransaction") {
+        const [tx] = params as [{ to: string; from: string; data: Hex }];
+        assert.equal(tx.to.toLowerCase(), manifest.contracts.MedicalAccessController.toLowerCase());
+        const decoded = decodeFunctionData({ abi, data: tx.data });
+        submissions.push({ name: decoded.functionName, args: decoded.args ?? [], from: tx.from });
+        return hash(800 + submissions.length);
+      }
+      if (method === "personal_sign") {
+        const [message, sender] = params as [string, string];
+        assert.equal(sender.toLowerCase(), clinician.toLowerCase());
+        return clinicianSigner.signMessage({ message });
+      }
       throw new Error(`Unexpected wallet method ${method}`);
     },
     on(event, listener) { if (!listeners.has(event)) listeners.set(event, new Set()); listeners.get(event)!.add(listener); },
@@ -88,8 +151,37 @@ async function pageFixture(t: TestContext, alteredCode = false) {
     const request = input instanceof Request ? new Request(input, init) : new Request(new URL(String(input), base), init);
     if (request.url === `${rpcUrl}/`) {
       const body = await request.json() as { id: number; method: string; params?: unknown[] };
-      const result = await rpc.request({ method: body.method, params: body.params });
+      let result: unknown;
+      if (body.method === "eth_blockNumber") result = "0x10";
+      const call = (body.params as [{ to: string; data: Hex }] | undefined)?.[0];
+      if (body.method === "eth_call" && call?.to.toLowerCase() === manifest.contracts.MedicalAccessController.toLowerCase()) {
+        const { functionName } = decodeFunctionData({ abi, data: call.data });
+        const values: Record<string, unknown> = {
+          getConsent: { exists: true, patient, clinician, recordId: hash(100), createdAt: 1_699_999_999n, expiresAt: 1_700_000_999n, revoked: false },
+          getRequest: {
+            exists: true, patient, clinician, requesterFacilityId: hash(2), encounterId: hash(300), reasonCode: 1,
+            evidenceCommitment: hash(301), requestHash: hash(302), requestedDuration: 900n, createdAt: 1_699_999_999n,
+            decisionDeadline: 1_700_000_119n, activatedAt: 1_700_000_000n, expiresAt: 1_700_000_900n, status: 2, attestationHash: hash(303),
+          },
+          getEffectiveStatus: requestStatus, getRequestRecords: [hash(100)],
+        };
+        if (functionName in values) result = encodeFunctionResult({ abi, functionName, result: values[functionName] });
+      }
+      result ??= await rpc.request({ method: body.method, params: body.params });
       return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }), { headers: { "Content-Type": "application/json" } });
+    }
+    if (withGateway && request.url.startsWith(gatewayUrl + "/")) {
+      const preflight = await fetch(request.url, { method: "OPTIONS", headers: {
+        Origin: base, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type",
+      } });
+      assert.equal(preflight.status, 204);
+      assert.equal(preflight.headers.get("Access-Control-Allow-Origin"), base);
+      assert.equal(preflight.headers.get("Access-Control-Allow-Headers"), "Content-Type");
+      request.headers.set("Origin", base);
+      const response = await fetch(request);
+      assert.equal(response.headers.get("Access-Control-Allow-Origin"), base);
+      assert.equal(response.headers.get("Access-Control-Expose-Headers"), "X-Access-Id");
+      return response;
     }
     return fetch(request);
   };
@@ -114,7 +206,22 @@ async function pageFixture(t: TestContext, alteredCode = false) {
   await boot();
   const element = (id: string) => dom.window.document.getElementById(id)!;
   return {
-    element, queries, storage, reload: boot,
+    element, queries, storage, reload: boot, patient, clinician, submissions, delivered, gatewayUrl,
+    denyGateway() { grantBlocked = true; },
+    setRequestStatus(value: number) { requestStatus = value; },
+    action(name: string, values: Record<string, string>) {
+      const panel = element("access-panel") as HTMLDetailsElement;
+      panel.open = true;
+      const select = element("access-action") as HTMLSelectElement;
+      select.value = name;
+      select.dispatchEvent(new dom.window.Event("change"));
+      for (const [field, value] of Object.entries(values)) {
+        const input = element("access-form").querySelector<HTMLInputElement>(`[name="${field}"]`);
+        assert.ok(input, field);
+        input.value = value;
+      }
+      (element("access-submit") as HTMLButtonElement).click();
+    },
     refreshInBackground() { assert.ok(poll); poll(); },
     click(id: string) { (element(id) as HTMLElement).click(); },
     navigate(view: string) { (dom.window.document.querySelector(`[data-view="${view}"]`) as HTMLElement).click(); },
@@ -196,4 +303,84 @@ test("notification read state survives reload without granting or changing ledge
   page.click("connect-wallet");
   await waitFor(() => !page.element("network-ok").hidden && page.queries.at(-1)?.role === "clinician", "reconnect restores the scoped workspace");
   assert.equal(page.element("nav-unread").hidden, true);
+});
+
+test("patient action forms send grant, revoke, and close to the verified controller", async (t) => {
+  const page = await pageFixture(t);
+  page.setAccounts([page.patient]);
+  page.click("connect-wallet");
+  await waitFor(() => !page.element("access-panel").hidden, "verified patient can manage access");
+  const recordId = hash(100);
+  const expiresAt = "2030-01-02T12:00";
+  page.action("grant", { recordId, clinician: page.clinician, expiresAt });
+  await waitFor(() => /Izin baca terkonfirmasi/.test(page.element("access-result").textContent!), "grant receipt confirmed");
+  page.action("revoke", { id: "3" });
+  await waitFor(() => /Pencabutan izin terkonfirmasi/.test(page.element("access-result").textContent!), "revocation receipt confirmed");
+  page.action("close", { id: "5", reason: "0" });
+  await waitFor(() => /Penutupan akses darurat terkonfirmasi/.test(page.element("access-result").textContent!), "closure receipt confirmed");
+  assert.deepEqual(page.submissions.map(({ name, args }) => [name, args]), [
+    ["grantConsent", [page.clinician, recordId, BigInt(Date.parse(expiresAt) / 1_000)]],
+    ["revokeConsent", [3n]],
+    ["closeEmergency", [5n, 0]],
+  ]);
+  assert.ok(page.submissions.every(({ from }) => from.toLowerCase() === page.patient));
+});
+
+test("clinician request validates scope and shows effective oracle status before reading", async (t) => {
+  const page = await pageFixture(t);
+  page.click("connect-wallet");
+  await waitFor(() => !page.element("access-panel").hidden, "verified clinician can manage access");
+  const record = hash(100);
+  const other = hash(101);
+  const request = { patient: page.patient, encounter: hash(227), evidence: hash(228), reason: "1", duration: "900" };
+  page.action("request", { ...request, recordIds: `${record}\n${record}` });
+  await waitFor(() => /ID rekam medis yang berbeda/.test(page.element("access-result").textContent!), "duplicate scope rejected");
+  assert.equal(page.submissions.length, 0);
+  page.action("request", { ...request, recordIds: `${other}\n${record}` });
+  await waitFor(() => /menunggu keputusan oracle/.test(page.element("access-result").textContent!), "submission remains pending");
+  assert.deepEqual(page.submissions[0]?.args, [page.patient, [record, other], request.encounter, 1, request.evidence, 900n]);
+  for (const [effective, label] of [[0, "Menunggu"], [1, "Ditolak"], [2, "Aktif"], [3, "Ditutup"], [4, "Kedaluwarsa"]] as const) {
+    page.setRequestStatus(effective);
+    page.action("status", { id: "5" });
+    await waitFor(() => page.element("access-result").textContent!.includes(label), label);
+    const read = [...page.element("access-next").querySelectorAll("button")].find((button) => button.textContent === "Siapkan pembacaan darurat");
+    assert.equal(Boolean(read), effective === 2);
+    if (read) {
+      read.click();
+      assert.equal((page.element("access-form").querySelector('[name="mode"]') as HTMLSelectElement).value, "1");
+      assert.equal((page.element("access-form").querySelector('[name="id"]') as HTMLInputElement).value, "5");
+    }
+  }
+});
+
+test("served clinician form signs real HTTP gateway challenges for both modes and clears record data on wallet change", async (t) => {
+  const page = await pageFixture(t, false, true);
+  const blocked = await fetch(page.gatewayUrl + "/challenge", { method: "OPTIONS", headers: {
+    Origin: "http://127.0.0.1:9999", "Access-Control-Request-Method": "POST",
+  } });
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.headers.get("Access-Control-Allow-Origin"), null);
+  page.click("connect-wallet");
+  await waitFor(() => !page.element("access-panel").hidden, "verified clinician can read");
+  for (const mode of ["0", "1"]) {
+    page.action("read", { recordId: hash(100), mode, id: "5" });
+    await waitFor(() => !page.element("access-payload").hidden, "gateway payload delivered");
+    assert.match(page.element("access-result").textContent!, /ID akses 0x[\da-f]{64}/);
+    assert.match(page.element("access-payload").textContent!, /<script>synthetic<\/script>/);
+    assert.equal(page.element("access-payload").querySelector("script"), null);
+  }
+  assert.deepEqual(page.delivered, [{ mode: 0, id: 5n }, { mode: 1, id: 5n }]);
+  page.setAccounts([]);
+  assert.equal(page.element("access-panel").hidden, true);
+  assert.equal(page.element("access-payload").textContent, "");
+  page.setAccounts([page.clinician]);
+  await waitFor(() => !page.element("access-panel").hidden, "clinician reconnects");
+  page.denyGateway();
+  page.action("read", { recordId: hash(100), mode: "0", id: "5" });
+  await waitFor(() => /Gateway menolak akses/.test(page.element("access-result").textContent!), "denial displayed");
+  assert.equal(page.element("access-payload").hidden, true);
+  page.setAccounts([]);
+  assert.equal(page.element("access-panel").hidden, true);
+  assert.equal(page.element("access-result").textContent, "");
+  assert.equal(page.element("access-payload").textContent, "");
 });

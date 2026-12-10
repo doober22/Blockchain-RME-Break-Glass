@@ -1,0 +1,168 @@
+import { getAddress, parseAbi, zeroAddress, zeroHash } from "viem";
+import {
+  createFrontendPublicClient, type Address, type Hash, type WalletParticipantStatus, type createWalletGuard,
+} from "./integration.ts";
+import type { createTransactionController } from "./transactions.ts";
+
+const abi = parseAbi([
+  "function grantConsent(address clinician, bytes32 recordId, uint64 expiresAt) returns (uint256)",
+  "function revokeConsent(uint256 consentId)",
+  "function requestEmergency(address patient, bytes32[] recordIds, bytes32 encounterId, uint16 reasonCode, bytes32 evidenceCommitment, uint64 duration) returns (uint256)",
+  "function closeEmergency(uint256 requestId, uint16 closureCode)",
+  "function getConsent(uint256 consentId) view returns ((bool exists,address patient,address clinician,bytes32 recordId,uint64 createdAt,uint64 expiresAt,bool revoked))",
+  "function getRequest(uint256 requestId) view returns ((bool exists,address patient,address clinician,bytes32 requesterFacilityId,bytes32 encounterId,uint16 reasonCode,bytes32 evidenceCommitment,bytes32 requestHash,uint64 requestedDuration,uint64 createdAt,uint64 decisionDeadline,uint64 activatedAt,uint64 expiresAt,uint8 status,bytes32 attestationHash))",
+  "function getEffectiveStatus(uint256 requestId) view returns (uint8)",
+  "function getRequestRecords(uint256 requestId) view returns (bytes32[])",
+]);
+
+export type AccessAction = "grant" | "revoke" | "request" | "close" | "status" | "read";
+export type AccessRole = "observer" | "patient" | "clinician" | "auditor";
+type Fields = Record<string, string>;
+type Session = { profile: WalletParticipantStatus; role: AccessRole; signal: AbortSignal };
+type Result = {
+  message: string;
+  payload?: Uint8Array;
+  request?: { id: string; recordIds: readonly Hash[]; canClose: boolean; canRead: boolean };
+};
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+const requestStatuses = ["Menunggu keputusan oracle", "Ditolak", "Aktif", "Ditutup", "Kedaluwarsa"];
+const date = (seconds: bigint) => new Date(Number(seconds) * 1_000).toLocaleString("id-ID", {
+  dateStyle: "medium", timeStyle: "medium",
+});
+
+function address(value: string, label: string): Address {
+  try {
+    const parsed = getAddress(value);
+    if (parsed !== zeroAddress) return parsed;
+  } catch { /* The localized validation message below identifies the field. */ }
+  throw new Error(`${label} harus berupa alamat wallet yang valid.`);
+}
+
+function hash(value: string, label: string): Hash {
+  if (!/^0x[\da-f]{64}$/i.test(value) || same(value, zeroHash)) throw new Error(`${label} harus berupa 32 byte heksadesimal nonnol.`);
+  return value.toLowerCase() as Hash;
+}
+
+function integer(value: string, label: string, max: bigint, min = 1n) {
+  if (!/^\d{1,78}$/.test(value) || BigInt(value) < min || BigInt(value) > max) {
+    throw new Error(`${label} harus berupa bilangan bulat dari ${min} sampai ${max}.`);
+  }
+  return BigInt(value);
+}
+
+const uint256 = (1n << 256n) - 1n;
+const id = (value: string) => integer(value, "ID", uint256);
+
+export function createAccessActions(config: {
+  guard: ReturnType<typeof createWalletGuard>;
+  transactions: ReturnType<typeof createTransactionController>;
+  rpcUrl: string;
+  gatewayUrl: string;
+}) {
+  const { guard, transactions } = config;
+  const client = createFrontendPublicClient(config.rpcUrl);
+  const contract = "MedicalAccessController";
+  const target = { address: guard.getState().contracts[contract], abi };
+
+  async function verify(session: Session, action: AccessAction) {
+    const current = await guard.inspect();
+    session.signal.throwIfAborted();
+    if (!same(current.account, session.profile.account)) throw new Error("Akun wallet berubah. Buka kembali aksi.");
+    if (action === "grant" && (session.role !== "patient" || !current.participant.eligibleRoles.includes("PATIENT_ROLE"))) {
+      throw new Error("Pemberian izin memerlukan kredensial pasien yang aktif.");
+    }
+    if ((action === "request" || action === "read")
+      && (session.role !== "clinician" || !current.participant.eligibleRoles.includes("CLINICIAN_ROLE"))) {
+      throw new Error("Aksi ini memerlukan kredensial tenaga medis yang aktif.");
+    }
+    return current;
+  }
+
+  async function submit(
+    action: AccessAction, fields: Fields, session: Session,
+    onProgress: (message: string) => void,
+  ): Promise<Result> {
+    const { account, verified } = await verify(session, action);
+    const atHead = { ...target, blockNumber: verified.blockNumber };
+    const send = async (functionName: string, args: readonly unknown[], success: string) => {
+      const state = await transactions.send({ contract, abi, functionName, args, expectedAccount: account, signal: session.signal });
+      const message = state.status === "confirmed" ? success : state.message
+        ?? "Transaksi dibatalkan oleh kontrak. Periksa status dan parameter sebelum mencoba lagi.";
+      return { message };
+    };
+
+    switch (action) {
+      case "grant": {
+        const clinician = address(fields.clinician, "Alamat tenaga medis");
+        const recordId = hash(fields.recordId, "ID rekam medis");
+        const expires = Date.parse(fields.expiresAt);
+        if (!Number.isFinite(expires) || expires <= Number(verified.blockTimestamp) * 1_000) {
+          throw new Error("Waktu berakhir harus setelah waktu blok terbaru.");
+        }
+        return send("grantConsent", [clinician, recordId, BigInt(Math.floor(expires / 1_000))],
+          "Izin baca terkonfirmasi. ID izin akan muncul di riwayat setelah sinkronisasi.");
+      }
+      case "revoke": {
+        const consentId = id(fields.id);
+        const consent = await client.readContract({ ...atHead, functionName: "getConsent", args: [consentId] });
+        if (!consent.exists || !same(consent.patient, account)) throw new Error("Izin tidak ditemukan untuk pasien ini.");
+        if (consent.revoked) throw new Error("Izin sudah dicabut.");
+        return send("revokeConsent", [consentId], "Pencabutan izin terkonfirmasi.");
+      }
+      case "request": {
+        const patient = address(fields.patient, "Alamat pasien");
+        const scope = fields.recordIds.split(/[\s,]+/).filter(Boolean).map((value) => hash(value, "ID rekam medis"));
+        if (scope.length < 1 || scope.length > 20 || new Set(scope).size !== scope.length) {
+          throw new Error("Masukkan 1–20 ID rekam medis yang berbeda.");
+        }
+        const encounter = hash(fields.encounter, "ID encounter");
+        const evidence = hash(fields.evidence, "Komitmen bukti");
+        const reason = integer(fields.reason, "Kode alasan", 65_535n);
+        const duration = integer(fields.duration, "Durasi detik", 900n);
+        return send("requestEmergency", [patient, scope.sort(), encounter, Number(reason), evidence, duration],
+          "Permintaan terkonfirmasi dan menunggu keputusan oracle. ID permintaan akan muncul di riwayat.");
+      }
+      case "close":
+      case "status": {
+        const requestId = id(fields.id);
+        const args = [requestId] as const;
+        const request = await client.readContract({ ...atHead, functionName: "getRequest", args });
+        if (!request.exists || (!same(request.patient, account) && !same(request.clinician, account))) {
+          throw new Error("Permintaan tidak ditemukan untuk wallet ini.");
+        }
+        if (action === "close") {
+          if (request.status !== 2) throw new Error("Akses darurat belum aktif atau sudah ditutup.");
+          const reason = integer(fields.reason, "Kode penutupan", 65_534n, 0n);
+          return send("closeEmergency", [requestId, Number(reason)], "Penutupan akses darurat terkonfirmasi.");
+        }
+        const [status, recordIds] = await Promise.all([
+          client.readContract({ ...atHead, functionName: "getEffectiveStatus", args }),
+          client.readContract({ ...atHead, functionName: "getRequestRecords", args }),
+        ]);
+        const time = status === 0 ? ` · Batas keputusan ${date(request.decisionDeadline)}`
+          : status === 2 ? ` · Berlaku hingga ${date(request.expiresAt)}` : "";
+        return {
+          message: `Permintaan #${requestId} · ${requestStatuses[status] ?? "Status tidak dikenal"}${time}`,
+          request: {
+            id: fields.id, recordIds, canClose: request.status === 2,
+            canRead: status === 2 && session.role === "clinician" && same(request.clinician, account),
+          },
+        };
+      }
+      case "read": {
+        const recordId = hash(fields.recordId, "ID rekam medis");
+        const grantId = id(fields.id);
+        if (fields.mode !== "0" && fields.mode !== "1") throw new Error("Pilih jenis akses.");
+        const signal = AbortSignal.any([session.signal, AbortSignal.timeout(60_000)]);
+        onProgress("Setujui tanda tangan di wallet saat diminta. Gateway akan memeriksa izin baca.");
+        const result = await guard.signGatewayRead({
+          gatewayOrigin: config.gatewayUrl, recordId, mode: fields.mode === "0" ? 0 : 1,
+          grantId, expectedAccount: account, signal,
+        });
+        signal.throwIfAborted();
+        return { message: `Rekam medis diterima · ID akses ${result.accessId}`, payload: result.payload };
+      }
+    }
+  }
+  return { submit };
+}

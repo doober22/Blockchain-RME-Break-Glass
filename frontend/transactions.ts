@@ -17,20 +17,34 @@ export function createTransactionController(config: {
   };
   rpcUrl?: string;
   onChange(state: TransactionState): void;
-  waitForReceipt?: (hash: Hash) => Promise<Pick<TransactionReceipt, "status" | "blockNumber">>;
+  waitForReceipt?: (hash: Hash) => Promise<Pick<TransactionReceipt, "status" | "blockNumber"> & {
+    transactionHash?: Hash; replaced?: boolean;
+  }>;
 }) {
   const reader = createFrontendPublicClient(config.rpcUrl);
   const wallet = createWalletClient({ chain: reader.chain, transport: custom(config.provider) });
   let state: TransactionState = { status: "idle" };
   let busy = false;
   const publish = (next: TransactionState) => { state = next; config.onChange({ ...state }); };
-  const waitForReceipt = config.waitForReceipt ?? ((hash: Hash) => reader.waitForTransactionReceipt({ hash, timeout: 15_000 }));
+  const waitForReceipt = config.waitForReceipt ?? (async (hash: Hash) => {
+    let replaced = false;
+    const receipt = await reader.waitForTransactionReceipt({
+      hash, timeout: 15_000,
+      onReplaced: ({ reason }) => { replaced = reason !== "repriced"; },
+    });
+    return { ...receipt, replaced };
+  });
 
   async function confirm() {
     if (!state.hash || state.status !== "submitted") return state;
     try {
       const receipt = await waitForReceipt(state.hash);
-      publish({ ...state, status: receipt.status === "success" ? "confirmed" : "reverted", blockNumber: receipt.blockNumber.toString(), message: undefined });
+      publish({
+        ...state, hash: receipt.transactionHash ?? state.hash,
+        status: receipt.replaced ? "failed" : receipt.status === "success" ? "confirmed" : "reverted",
+        blockNumber: receipt.blockNumber.toString(),
+        message: receipt.replaced ? "Transaksi diganti atau dibatalkan di wallet. Periksa riwayat sebelum mencoba lagi." : undefined,
+      });
     } catch {
       publish({ ...state, status: "submitted", message: "Konfirmasi belum tersedia. Periksa status kembali tanpa mengirim ulang." });
     }
@@ -38,11 +52,20 @@ export function createTransactionController(config: {
   }
   return {
     getState() { return { ...state }; },
-    async send(input: { contract: ContractName; abi: Abi; functionName: string; args?: readonly unknown[] }) {
+    async send(input: {
+      contract: ContractName; abi: Abi; functionName: string; args?: readonly unknown[];
+      expectedAccount?: string; signal?: AbortSignal;
+    }) {
       if (busy || state.status === "submitted") throw new Error("Selesaikan pemeriksaan transaksi sebelumnya terlebih dahulu.");
       busy = true;
+      let account: `0x${string}` | undefined;
       try {
-        const { account } = await config.guard.guardBeforeAction();
+        const verified = await config.guard.guardBeforeAction();
+        input.signal?.throwIfAborted();
+        if (input.expectedAccount && input.expectedAccount.toLowerCase() !== verified.account.toLowerCase()) {
+          throw new Error("Akun wallet berubah.");
+        }
+        account = verified.account;
         publish({ status: "awaiting_signature", account });
         const hash = await wallet.writeContract({
           address: config.guard.getState().contracts[input.contract], abi: input.abi,
@@ -58,7 +81,7 @@ export function createTransactionController(config: {
           rejected ||= (candidate as { code?: number }).code === 4001;
           candidate = (candidate as { cause?: unknown }).cause;
         }
-        publish({ status: rejected ? "rejected" : "failed", account: state.account,
+        publish({ status: rejected ? "rejected" : "failed", account,
           message: rejected ? "Permintaan tanda tangan dibatalkan." : "Transaksi belum dikirim. Periksa wallet dan jaringan, lalu coba kembali." });
         return state;
       } finally { busy = false; }

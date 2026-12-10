@@ -1,6 +1,8 @@
 import { createWalletGuard, parseDeploymentManifest, parseVerificationArtifacts, type Eip1193Provider } from "./integration.ts";
 import { createWorkspaceView, shortId } from "./workspace.ts";
 import { createTransactionController } from "./transactions.ts";
+import { createAccessActions } from "./access.ts";
+import { createAccessView } from "./access-view.ts";
 
 export async function mountWalletPage(config: {
   document: Document;
@@ -18,7 +20,12 @@ export async function mountWalletPage(config: {
   const blocked = element("network-blocked");
   const verified = element("network-ok");
   const walletMenu = element("wallet-menu") as HTMLDetailsElement;
-  const workspace = createWorkspaceView({ document, fetchImpl, storage: config.storage });
+  let access: ReturnType<typeof createAccessView> | undefined;
+  const workspace = createWorkspaceView({
+    document, fetchImpl, storage: config.storage,
+    onProfile: (profile, role) => access?.setProfile(profile, role),
+    onAccess: (action, fields) => access?.open(action, fields),
+  });
   let disposed = false;
   let teardown = () => workspace.destroy();
   const dispose = () => { disposed = true; teardown(); };
@@ -71,6 +78,8 @@ export async function mountWalletPage(config: {
 
     const guard = createWalletGuard({ provider, manifest, artifacts, rpcUrl: settings.rpcUrl, fetchImpl });
     const transactions = createTransactionController({ provider, guard, rpcUrl: settings.rpcUrl, onChange(state) {
+      access?.onTransaction();
+      if (state.status === "confirmed") workspace.refresh();
       const toast = element("transaction-status");
       if (state.account && element("wallet-account").textContent !== state.account) { toast.hidden = true; return; }
       toast.hidden = state.status === "idle";
@@ -81,6 +90,10 @@ export async function mountWalletPage(config: {
       };
       toast.textContent = state.message ?? messages[state.status];
     } });
+    access = createAccessView({
+      document, actions: createAccessActions({ guard, transactions, rpcUrl: settings.rpcUrl, gatewayUrl: settings.gatewayUrl }),
+      refreshReceipt: transactions.refresh, getTransaction: transactions.getState,
+    });
     let generation = 0;
     let destroyed = false;
     let connected = false;
@@ -139,6 +152,7 @@ export async function mountWalletPage(config: {
       provider.removeListener?.("chainChanged", invalidate);
       provider.removeListener?.("accountsChanged", invalidate);
       guard.destroy();
+      access?.destroy();
       workspace.destroy();
       document.defaultView?.removeEventListener("pagehide", dispose);
     };

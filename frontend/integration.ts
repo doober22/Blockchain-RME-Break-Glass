@@ -483,8 +483,14 @@ export function createWalletGuard(config: {
       recordId: Hash;
       mode: 0 | 1;
       grantId: bigint;
+      expectedAccount?: Address;
+      signal?: AbortSignal;
     }): Promise<{ status: number; accessId: Hash; payload: Uint8Array }> {
       const { account } = await guardBeforeAction();
+      input.signal?.throwIfAborted();
+      if (input.expectedAccount && input.expectedAccount.toLowerCase() !== account.toLowerCase()) {
+        throw new Error("Wallet changed before requesting a challenge");
+      }
       const recordId = readBytes32(input.recordId, "recordId");
       if (typeof input.grantId !== "bigint" || input.grantId <= 0n) {
         throw new Error("Expected a positive grantId bigint");
@@ -492,6 +498,9 @@ export function createWalletGuard(config: {
       const origin = new URL(input.gatewayOrigin).origin;
       const challengeRes = await fetchFn(`${origin}/challenge`, {
         method: "POST",
+        signal: input.signal,
+        redirect: "error",
+        cache: "no-store",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clinician: account,
@@ -508,6 +517,7 @@ export function createWalletGuard(config: {
 
       // Re-verify wallet network before signing the challenge.
       const signingState = await guardBeforeAction();
+      input.signal?.throwIfAborted();
       if (signingState.account !== account) throw new Error("Wallet changed before signing; request a new challenge");
       const signingRevision = walletRevision;
       const signature = await config.provider.request({
@@ -520,10 +530,14 @@ export function createWalletGuard(config: {
 
       if (walletRevision !== signingRevision) throw new Error("Wallet changed while signing; request a new challenge");
       const signedState = await guardBeforeAction();
+      input.signal?.throwIfAborted();
       if (signedState.account !== account) throw new Error("Wallet changed after signing; request a new challenge");
 
       const readRes = await fetchFn(`${origin}/records/read`, {
         method: "POST",
+        signal: input.signal,
+        redirect: "error",
+        cache: "no-store",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ nonce, signature }),
       });

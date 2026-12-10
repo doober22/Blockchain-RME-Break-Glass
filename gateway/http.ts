@@ -164,15 +164,31 @@ function sendRecord(res: ServerResponse, record: Buffer, accessId: Hex) {
 
 export function createGateway(config: {
   chain: Awaited<ReturnType<typeof connectGateway>>; store: ReturnType<typeof recordStore>; auditPath: string;
-  gateway: string; controller: string; origin: () => string;
+  gateway: string; controller: string; origin: () => string; frontendOrigins?: readonly string[];
 }) {
   const challenges = new Map<Hex, { scope: NormalizedReadScope; message: string; expiresAt: number }>();
   let authorizing = false;
   return createServer({ requestTimeout: 10_000, headersTimeout: 5_000, connectionsCheckingInterval: 1_000 }, async (req, res) => {
     try {
-      if (req.method !== "POST" || (req.url !== "/challenge" && req.url !== "/records/read")) {
+      if (req.url !== "/challenge" && req.url !== "/records/read") {
         throw new HttpError(404, "not_found");
       }
+      res.setHeader("Vary", "Origin");
+      const origin = req.headers.origin;
+      if (origin) {
+        if (!config.frontendOrigins?.includes(origin)) throw new HttpError(403, "origin_not_allowed");
+        res.setHeader("Access-Control-Allow-Origin", origin);
+        res.setHeader("Access-Control-Expose-Headers", "X-Access-Id");
+      }
+      if (req.method === "OPTIONS" && origin && req.headers["access-control-request-method"] === "POST") {
+        res.writeHead(204, {
+          "Access-Control-Allow-Methods": "POST",
+          "Access-Control-Allow-Headers": "Content-Type",
+          "Cache-Control": "no-store",
+        });
+        return res.end();
+      }
+      if (req.method !== "POST") throw new HttpError(404, "not_found");
       const input = await body(req);
       if (req.url === "/challenge") {
         const scope = readScope(input);

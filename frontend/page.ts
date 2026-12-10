@@ -68,6 +68,23 @@ export function renderWorkspaceHtml() {
           <label class="role-control">Tampilan<select id="role-select" disabled><option value="observer">Umum</option></select></label>
         </div>
         <div class="wallet-status" role="status" aria-live="polite"><span id="network-blocked">Memuat koneksi…</span><span id="network-ok" hidden></span></div>
+        <details id="access-panel" class="panel access-panel" hidden>
+          <summary>Kelola akses ${icons.chevron}</summary>
+          <div class="access-body">
+            <label>Aksi<select id="access-action"></select></label>
+            <form id="access-form" autocomplete="off">
+              <p id="access-help" hidden></p>
+              <div id="access-fields" class="access-fields"></div>
+              <div class="access-buttons">
+                <button id="access-submit" class="button button-primary" type="submit"></button>
+                <button id="access-receipt" class="button button-secondary" type="button" hidden>Periksa konfirmasi</button>
+              </div>
+            </form>
+            <p id="access-result" role="status" aria-live="polite" hidden></p>
+            <div id="access-next"></div>
+            <div id="access-payload" hidden></div>
+          </div>
+        </details>
         <section class="summary-strip" id="summary-strip" aria-label="Ringkasan metadata">
           <div><span>Rekam medis</span><strong id="stat-records">—</strong><small>Metadata tercatat</small></div>
           <div><span>Permintaan darurat</span><strong id="stat-requests">—</strong><small id="stat-active">Menunggu data</small></div>

@@ -31,10 +31,19 @@ export async function startGateway() {
   const deployment = await loadDeployment();
   await mkdir(runtime, { recursive: true, mode: 0o700 });
   const origin = `http://127.0.0.1:${port}`;
+  const frontendOrigins = (process.env.GATEWAY_FRONTEND_ORIGINS ?? "http://127.0.0.1:3000,http://localhost:3000")
+    .split(",").map((value) => value.trim());
+  for (const value of frontendOrigins) {
+    const url = new URL(value);
+    if (url.origin !== value || url.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(url.hostname)) {
+      throw new Error("Expected local frontend origins");
+    }
+  }
   const server = createGateway({
     chain: await connectGateway({ ...deployment, rpcUrl, account }),
     store: recordStore(join(runtime, "records"), Buffer.from(recordKey, "hex")),
     auditPath: join(runtime, "delivery.jsonl"), gateway: account.address, controller: deployment.controller, origin: () => origin,
+    frontendOrigins,
   });
   server.on("error", () => {
     console.error("Gateway listener failed");

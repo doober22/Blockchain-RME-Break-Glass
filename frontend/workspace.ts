@@ -1,5 +1,6 @@
 import type { AuditEvent, AuditRole, IndexedRecord, Workspace } from "../audit/types.ts";
 import type { WalletParticipantStatus } from "./integration.ts";
+import type { AccessAction } from "./access.ts";
 
 type View = "overview" | "records" | "history" | "notifications";
 const views: Record<View, { title: string; description: string }> = {
@@ -37,6 +38,8 @@ export function shortId(value: string) { return value.length > 16 ? `${value.sli
 
 export function createWorkspaceView(config: {
   document: Document; fetchImpl: typeof fetch; storage?: Pick<Storage, "getItem" | "setItem">; pollMs?: number;
+  onProfile?: (profile: WalletParticipantStatus | undefined, role: AuditRole) => void;
+  onAccess?: (action: AccessAction, fields: Record<string, string>) => void;
 }) {
   const { document, fetchImpl } = config;
   const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -96,7 +99,15 @@ export function createWorkspaceView(config: {
       ["ID rekam medis", record.recordId], ["Pasien", record.patient], ["Fasilitas penerbit", record.facilityId],
       ["Kategori", String(record.categoryCode)], ["Hash ciphertext", record.ciphertextHash],
     ]));
+    if (record.active && role === "patient") rowAction(row, "grant", "Beri izin baca", { recordId: record.recordId });
+    if (record.active && role === "clinician") rowAction(row, "read", "Baca rekam medis", { recordId: record.recordId });
     return retainRow(row, `record:${record.recordId}`, JSON.stringify(record));
+  }
+  function rowAction(row: HTMLDetailsElement, action: AccessAction, label: string, fields: Record<string, string>) {
+    const button = node("button", "button button-secondary row-action", label);
+    button.type = "button";
+    button.addEventListener("click", () => config.onAccess?.(action, fields));
+    row.append(button);
   }
   function readKey() {
     return profile && data ? `rme:read:${data.domain.genesisHash}:${data.domain.controller}:${profile.account.toLowerCase()}` : undefined;
@@ -148,6 +159,16 @@ export function createWorkspaceView(config: {
     ]);
     if (event.name === "AccessAuthorized") fields.push(["Makna", "Otorisasi on-chain; bukan bukti pengiriman rekam medis."]);
     row.append(summary, details(fields));
+    const { consentId, recordId, requestId, clinician, patient } = event.args;
+    if (event.name === "ConsentGranted" && role === "patient" && patient === profile?.account.toLowerCase()) {
+      rowAction(row, "revoke", "Cabut izin baca", { id: String(consentId) });
+    }
+    if (event.name === "ConsentGranted" && role === "clinician" && clinician === profile?.account.toLowerCase()) {
+      rowAction(row, "read", "Baca dengan izin ini", { id: String(consentId), recordId: String(recordId), mode: "0" });
+    }
+    if (requestId && (role === "patient" || role === "clinician")) {
+      rowAction(row, "status", "Periksa status permintaan", { id: String(requestId) });
+    }
     row.addEventListener("toggle", () => {
       if (row.open && notification) {
         markRead([event.id]);
@@ -285,6 +306,7 @@ export function createWorkspaceView(config: {
   });
   get("role-select").addEventListener("change", () => {
     role = get<HTMLSelectElement>("role-select").value as AuditRole;
+    config.onProfile?.(profile, role);
     page = 1;
     void load(true);
   });
@@ -303,12 +325,14 @@ export function createWorkspaceView(config: {
         const option = node("option", "", roleNames[key]); option.value = key; option.selected = key === role; return option;
       }));
       select.disabled = available.length < 2;
+      config.onProfile?.(profile, role);
       page = 1;
       data = undefined;
       for (const id of ["stat-records", "stat-requests", "stat-events"]) get(id).textContent = "—";
       updateUnread();
       void load(true);
     },
+    refresh() { if (!destroyed) void load(); },
     destroy() { destroyed = true; epoch += 1; clearInterval(timer); clearTimeout(debounce); },
   };
 }

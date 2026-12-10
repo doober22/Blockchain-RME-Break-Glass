@@ -188,3 +188,52 @@ details[open] > summary .expand-icon { transform: rotate(180deg); }
   .primary-text { font-size: 11px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; } }
+
+.access-panel { margin: 16px 0; }
+.access-panel > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  cursor: pointer;
+  font-weight: 550;
+  border-radius: var(--radius);
+  list-style: none;
+}
+.access-panel > summary::-webkit-details-marker { display: none; }
+.access-panel > summary:hover { background: var(--raised); }
+.access-panel[open] > summary svg { transform: rotate(180deg); }
+.access-body { max-width: 760px; padding: 4px 16px 16px; }
+.access-body p { max-width: 65ch; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.access-body label { display: grid; gap: 5px; color: var(--muted); font-size: 12px; min-width: 0; }
+.access-body select, .access-body input, .access-body textarea {
+  width: 100%;
+  min-height: 38px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  padding: 8px 10px;
+}
+.access-body textarea { min-height: 76px; resize: vertical; }
+.access-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+.access-fields label:has(textarea) { grid-column: 1 / -1; }
+.access-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+#access-next:not(:empty) { display: grid; justify-items: start; gap: 8px; }
+#access-next label { width: 100%; }
+.access-body textarea:focus-visible { outline: 2px solid #e8e8e8; outline-offset: 3px; }
+#access-payload pre {
+  max-height: 28rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 10px 0 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.row-action { margin: 0 16px 14px; }
+@media (max-width: 520px) {
+  .access-fields { grid-template-columns: minmax(0, 1fr); }
+}

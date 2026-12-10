@@ -4,6 +4,7 @@ import { loadVerificationArtifacts } from "./public-artifacts.ts";
 export const verificationArtifacts = await loadVerificationArtifacts();
 const bytes32 = (value: number): Hex => toHex(value, { size: 32 });
 const CLINICIAN_ROLE = keccak256(toHex("CLINICIAN_ROLE"));
+const PATIENT_ROLE = keccak256(toHex("PATIENT_ROLE"));
 
 const simulatedAbi = parseAbi([
   "function registry() view returns (address)",
@@ -22,6 +23,7 @@ export function createMockRpcTransport(config: {
   wrongImmutable?: boolean;
   wrongConstructor?: boolean;
   eligibleClinician?: Address;
+  eligiblePatient?: Address;
   clinicianFacility?: Hex;
 }) {
   const chainIdHex = config.chainIdHex ?? BESU_CHAIN_ID_HEX;
@@ -122,24 +124,22 @@ export function createMockRpcTransport(config: {
         }
         if (decoded.functionName === "isEligible") {
           const [account, role] = decoded.args as [Address, Hex];
-          const ok =
-            config.eligibleClinician !== undefined &&
-            getAddress(account) === getAddress(config.eligibleClinician) &&
-            role.toLowerCase() === CLINICIAN_ROLE.toLowerCase();
+          const eligible = role === CLINICIAN_ROLE ? config.eligibleClinician : role === PATIENT_ROLE ? config.eligiblePatient : undefined;
+          const ok = eligible !== undefined && getAddress(account) === getAddress(eligible);
           return encodeFunctionResult({ abi: simulatedAbi, functionName: "isEligible", result: ok });
         }
         if (decoded.functionName === "getParticipant") {
           const [account] = decoded.args as [Address];
-          const isClinician =
-            config.eligibleClinician !== undefined && getAddress(account) === getAddress(config.eligibleClinician);
+          const exists = [config.eligibleClinician, config.eligiblePatient]
+            .some((eligible) => eligible && getAddress(account) === getAddress(eligible));
           return encodeFunctionResult({
             abi: simulatedAbi,
             functionName: "getParticipant",
             result: {
-              exists: isClinician,
-              facilityId: isClinician ? facilityId : bytes32(0),
-              active: isClinician,
-              validUntil: isClinician ? 1_700_003_600n : 0n,
+              exists,
+              facilityId: exists ? facilityId : bytes32(0),
+              active: exists,
+              validUntil: exists ? 1_700_003_600n : 0n,
             },
           });
         }
