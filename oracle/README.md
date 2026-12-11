@@ -1,13 +1,14 @@
-# Scaffold oracle
+# Oracle dan API fasilitas sintetis
 
-**Status:** kontrak tipe response dan rancangan alur tersedia; worker, HTTP server/client, signer, checkpoint, dan runtime validation masih **Planned**. Tidak ada package atau command startup.
+Worker memeriksa event final `EmergencyRequested`, mengambil konteks darurat melalui API fasilitas, lalu mengirim `resolveEmergency` dengan signer oracle yang terdaftar. Worker memvalidasi autentikasi, kecocokan request dan fasilitas, serta batas waktu assessment. Timeout dan respons yang tidak valid tidak menghasilkan grant.
 
-**Tanggung jawab:** verifikasi konteks emergency melalui API fasilitas sintetis yang dikelola independen dari input dokter. Pernyataan emergency dokter di frontend tidak cukup untuk approval.
+Setelah provisioning sesuai [User Guide](../docs/user-guide.md), jalankan dari root di terminal terpisah:
 
-**Input:** event final `EmergencyRequested`, detail request dari kontrak, manifest/ABI, konfigurasi fasilitas tepercaya, dan response mock API. **Output target:** transaksi `resolveEmergency` dari akun oracle berwenang, receipt/status final, serta log/checkpoint tanpa secret atau bukti klinis mentah.
+```sh
+npm run oracle:mock-api
+node --env-file=secrets/demo-oracle.env oracle/main.ts
+```
 
-Alur target: event final → ambil detail request → `GET /api/v1/encounters/{encounterId}/emergency-context` → validasi schema, autentikasi, binding, dan freshness → keputusan terikat request → transaksi → cek receipt final. Endpoint ini mock proyek, bukan API SATUSEHAT. Gunakan data sintetis saja.
+API mendengarkan pada `127.0.0.1:8090` secara default. Endpoint `GET /api/v1/encounters/{encounterId}/emergency-context` memerlukan token Bearer `ORACLE_SERVICE_TOKEN`. Untuk membuat data assessment bagi request baru, gunakan `npm run demo:encounter -- approve` atau `npm run demo:encounter -- deny`. Pembacaan ulang tidak mengubah waktu assessment.
 
-`emergency-context.ts` hanya mendefinisikan tipe handoff, bukan schema validator. Authenticated API access, timeout/retry terbatas, fail-closed handling, request binding, idempotency, dan pemulihan checkpoint belum diimplementasikan. Secret oracle hanya di trusted worker environment, terpisah dari frontend dan deployer.
-
-Chain tooling, endpoint container `http://rpc:8545`, deployment tooling, ABI arrays, dan getter metadata sekarang tersedia. Berikutnya: Role 2 menyelesaikan mutasi request/decision, akses record scope, dan hash encoding; implementer worker memasang viem serta runtime schema validation berdasarkan [kontrak integrasi](../docs/integration-contract.md). Oracle dalam container harus bergabung ke network proyek dan memakai endpoint internal, bukan localhost miliknya sendiri.
+Checkpoint dan log keputusan tersimpan di `oracle/.runtime/`. Simpan token, kunci signer, dan konfigurasi demo lokal di luar Git.

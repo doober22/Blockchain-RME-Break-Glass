@@ -252,6 +252,40 @@ test("evaluator approves valid emergency context, rejects valid negative clinica
   }
 });
 
+test("mock facility API loads new local encounters only after authentication and checks their bindings", async (t) => {
+  const serviceToken = "runtime-facility-service-token";
+  let stored: unknown;
+  let loads = 0;
+  const api = createMockFacilityApi({
+    facilityId: facilityA,
+    serviceToken,
+    async loadEncounter(id) {
+      assert.equal(id, encounterId);
+      loads++;
+      return stored;
+    },
+  });
+  api.server.listen(0, "127.0.0.1");
+  await once(api.server, "listening");
+  t.after(() => new Promise<void>((resolve, reject) => api.server.close((error) => error ? reject(error) : resolve())));
+  const address = api.server.address();
+  assert.ok(address && typeof address !== "string");
+  const url = `http://127.0.0.1:${address.port}/api/v1/encounters/${encounterId}/emergency-context`;
+  const authenticated = () => fetch(url, { headers: { Authorization: `Bearer ${serviceToken}` } });
+
+  assert.equal((await fetch(url)).status, 401);
+  assert.equal(loads, 0);
+  assert.equal((await authenticated()).status, 404);
+  const context = deriveEmergencyContext(baseAssessment);
+  stored = { ...context, facilityId: facilityB };
+  assert.equal((await authenticated()).status, 503);
+  stored = { ...context, encounterId: bytes32(404) };
+  assert.equal((await authenticated()).status, 503);
+  stored = context;
+  assert.deepEqual(await (await authenticated()).json(), context);
+  assert.deepEqual(await (await authenticated()).json(), context);
+});
+
 test("mock facility API enforces bearer authentication, facility isolation, immutable observedAt, and client timeout/validation", async (t) => {
   const serviceToken = "facility-a-secret-service-token-001";
   const api = createMockFacilityApi({
