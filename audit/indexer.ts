@@ -2,6 +2,7 @@ import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promis
 import { dirname } from "node:path";
 import { keccak256, toHex } from "viem";
 import type { DeploymentManifest } from "../frontend/integration.ts";
+import { recordCategoryLabel } from "../frontend/record-label.ts";
 import type { AuditEvent, AuditReviewItem, AuditRole, AuditSnapshot, IndexDomain, IndexedRecord, IndexedConsent, RequestSummary, LedgerSource, Workspace } from "./types.ts";
 
 const reviewTargetSeconds = 24 * 60 * 60;
@@ -65,8 +66,15 @@ function project(snapshot: AuditSnapshot) {
       if (consent) consent.revoked = true;
     }
   }
-  for (const consent of consents.values()) consent.status = consent.revoked ? "revoked" : consent.expiresAt <= timestamp ? "expired" : "active";
+  for (const consent of consents.values()) {
+    consent.status = consent.revoked ? "revoked" : consent.expiresAt <= timestamp ? "expired" : "active";
+    consent.categoryCode = records.get(consent.recordId)?.categoryCode;
+  }
   for (const request of requests.values()) {
+    request.recordCategories = Object.fromEntries(request.recordIds.flatMap((id) => {
+      const record = records.get(id);
+      return record ? [[id, record.categoryCode]] : [];
+    }));
     request.effectiveStatus = request.status === 1 ? "rejected" : request.status === 3 ? "closed"
       : request.status === 2 ? (request.expiresAt <= timestamp ? "expired" : "active")
       : request.decisionDeadline <= timestamp ? "expired" : "pending";
@@ -196,8 +204,8 @@ export async function createAuditIndexer(config: {
       const search = (query.search ?? "").toLowerCase();
       const limit = query.limit ?? 12;
       const page = query.page ?? 1;
-      const paginate = <T>(items: T[]) => {
-        const filtered = search ? items.filter((item) => JSON.stringify(item).toLowerCase().includes(search)) : items;
+      const paginate = <T>(items: T[], label: (item: T) => string = () => "") => {
+        const filtered = search ? items.filter((item) => `${JSON.stringify(item)} ${label(item)}`.toLowerCase().includes(search)) : items;
         return { items: filtered.slice((page - 1) * limit, page * limit), total: filtered.length, page,
           pages: Math.max(1, Math.ceil(filtered.length / limit)) };
       };
@@ -232,8 +240,9 @@ export async function createAuditIndexer(config: {
           stale: lastError !== null || snapshot.updatedAt === 0 || now() - snapshot.updatedAt > 15_000, error: lastError },
         stats: { records: catalogue.length, events: history.length, requests: scopedRequests.length,
           activeRequests: scopedRequests.filter((request) => request.effectiveStatus === "active").length },
-        records: paginate(catalogue), history: paginate(history),
-        consents: paginate(scopedConsents.reverse()), requests: paginate([...scopedRequests].reverse()),
+        records: paginate(catalogue, (item) => recordCategoryLabel(item.categoryCode)), history: paginate(history),
+        consents: paginate(scopedConsents.reverse(), (item) => recordCategoryLabel(item.categoryCode)),
+        requests: paginate([...scopedRequests].reverse(), (item) => Object.values(item.recordCategories ?? {}).map(recordCategoryLabel).join(" ")),
         clinicians: query.role === "patient" ? clinicians : [],
         ...(reviews && { reviews }),
         notifications: { items: notifications.slice(0, 100), total: notifications.length },

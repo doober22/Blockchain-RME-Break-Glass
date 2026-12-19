@@ -5,7 +5,9 @@ import {
   defineChain,
   getAddress,
   http,
+  keccak256,
   parseAbi,
+  toHex,
   type Address,
   type Hex,
   type Transport,
@@ -41,6 +43,7 @@ const registryAbi = parseAbi([
   "function GATEWAY_ROLE() view returns (bytes32)",
   "function isEligible(address account, bytes32 role) view returns (bool)",
   "function getParticipant(address account) view returns ((bool exists,bytes32 facilityId,bool active,uint64 validUntil))",
+  "function getFacility(bytes32 facilityId) view returns ((bool exists,bool active))",
 ]);
 
 export class ReadDenied extends Error {}
@@ -74,6 +77,11 @@ export interface NormalizedReadScope {
   recordId: Hex;
   mode: AccessMode;
   grantId: bigint;
+}
+
+export interface PatientPreviewScope {
+  patient: Address;
+  recordId: Hex;
 }
 
 export function normalizeReadScope(scope: ReadScope): NormalizedReadScope {
@@ -119,18 +127,44 @@ export async function connectGateway(config: {
     throw new Error("Gateway deployment does not match the configured chain");
   }
   const gatewayRole = await reader.readContract({ ...registry, functionName: "GATEWAY_ROLE" });
+  const patientRole = keccak256(toHex("PATIENT_ROLE"));
   const now = config.clock ?? (() => BigInt(Math.floor(Date.now() / 1000)));
+
+  function assertFresh(timestamp: bigint) {
+    const current = now();
+    if (timestamp < current - 12n || timestamp > current + 2n) throw new Error("Besu head is stale or clock is out of sync");
+  }
+
+  async function checkPatient(scope: PatientPreviewScope) {
+    const [chainId, genesis, head] = await Promise.all([
+      reader.getChainId(), reader.getBlock({ blockNumber: 0n }), reader.getBlock({ blockTag: "latest" }),
+    ]);
+    if (chainId !== 1337 || genesis.hash?.toLowerCase() !== config.genesisHash.toLowerCase()) throw new Error("Gateway chain identity changed");
+    assertFresh(head.timestamp);
+    const at = { blockNumber: head.number };
+    const [record, patientEligible, gatewayEligible, patient, gateway] = await Promise.all([
+      reader.readContract({ ...controller, ...at, functionName: "getRecord", args: [scope.recordId] }),
+      reader.readContract({ ...registry, ...at, functionName: "isEligible", args: [scope.patient, patientRole] }),
+      reader.readContract({ ...registry, ...at, functionName: "isEligible", args: [config.account.address, gatewayRole] }),
+      reader.readContract({ ...registry, ...at, functionName: "getParticipant", args: [scope.patient] }),
+      reader.readContract({ ...registry, ...at, functionName: "getParticipant", args: [config.account.address] }),
+    ]);
+    if (!record.exists || !record.active || getAddress(record.patient) !== getAddress(scope.patient)
+      || !patientEligible || !patient.exists || !patient.active || now() >= patient.validUntil
+      || !gatewayEligible || !gateway.exists || !gateway.active || now() >= gateway.validUntil
+      || gateway.facilityId.toLowerCase() !== record.facilityId.toLowerCase()) throw new ReadDenied("Patient preview denied");
+    const facility = await reader.readContract({ ...registry, ...at, functionName: "getFacility", args: [record.facilityId] });
+    if (!facility.exists || !facility.active) throw new ReadDenied("Patient preview denied");
+    if ((await reader.getBlock({ blockTag: "latest" })).hash !== head.hash) throw new Error("Besu head advanced during policy check");
+    assertFresh(head.timestamp);
+    if (now() >= patient.validUntil || now() >= gateway.validUntil) throw new ReadDenied("Patient preview denied");
+    return { record, blockNumber: head.number, blockHash: head.hash };
+  }
 
   async function check(rawScope: ReadScope) {
     const scope = normalizeReadScope(rawScope);
     const head = await reader.getBlock({ blockTag: "latest" });
-    const assertFresh = () => {
-      const current = now();
-      if (head.timestamp < current - 12n || head.timestamp > current + 2n) {
-        throw new Error("Besu head is stale or clock is out of sync");
-      }
-    };
-    assertFresh();
+    assertFresh(head.timestamp);
     const at = { blockNumber: head.number };
 
     if (scope.mode === NORMAL_MODE) {
@@ -149,7 +183,7 @@ export async function connectGateway(config: {
       if ((await reader.getBlock({ blockTag: "latest" })).hash !== head.hash) {
         throw new Error("Besu head advanced during policy check");
       }
-      assertFresh();
+      assertFresh(head.timestamp);
       if (
         !allowed ||
         !record.exists ||
@@ -185,7 +219,7 @@ export async function connectGateway(config: {
     if ((await reader.getBlock({ blockTag: "latest" })).hash !== head.hash) {
       throw new Error("Besu head advanced during policy check");
     }
-    assertFresh();
+    assertFresh(head.timestamp);
     const inScope = scopedRecords.some((id) => id.toLowerCase() === scope.recordId.toLowerCase());
     if (
       !allowed ||
@@ -211,6 +245,7 @@ export async function connectGateway(config: {
 
   return {
     check,
+    checkPatient,
     async submit(rawScope: ReadScope, accessId: Hex) {
       const scope = normalizeReadScope(rawScope);
       return writer.writeContract({

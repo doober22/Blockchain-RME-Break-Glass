@@ -71,6 +71,7 @@ test("indexes scoped records, request history, closure, and distinct determinist
   const workspace = f.index.workspace({ role: "patient", account: patient });
   assert.equal(workspace.records.items.length, 1);
   assert.equal(workspace.records.items[0]!.active, false);
+  assert.equal(f.index.workspace({ role: "patient", account: patient, search: "Triage" }).records.total, 1);
   assert.equal(workspace.history.total, 8);
   assert.equal(workspace.notifications.total, 5);
   assert.equal(new Set(workspace.notifications.items.map((item) => item.id)).size, 5);

@@ -28,6 +28,7 @@ export interface IndexedConsent {
   patient: string;
   clinician: string;
   recordId: string;
+  categoryCode?: number;
   expiresAt: number;
   revoked: boolean;
   transactionHash: string;
@@ -35,6 +36,7 @@ export interface IndexedConsent {
 }
 
 export interface RequestSummary extends IndexedRequest {
+  recordCategories?: Record<string, number>;
   decisionDeadline: number;
   transactionHash: string;
   effectiveStatus: "pending" | "rejected" | "active" | "closed" | "expired";

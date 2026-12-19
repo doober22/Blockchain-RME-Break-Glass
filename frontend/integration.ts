@@ -486,28 +486,26 @@ export function createWalletGuard(config: {
     async signGatewayRead(input: {
       gatewayOrigin: string;
       recordId: Hash;
-      mode: 0 | 1;
-      grantId: bigint;
       expectedAccount?: Address;
       signal?: AbortSignal;
-    }): Promise<{ status: number; accessId: Hash; payload: Uint8Array }> {
+    } & ({ mode: 0 | 1; grantId: bigint; patientPreview?: false } | { patientPreview: true; mode?: never; grantId?: never })): Promise<{ status: number; accessId: Hash; payload: Uint8Array }> {
       const { account } = await guardBeforeAction();
       input.signal?.throwIfAborted();
       if (input.expectedAccount && input.expectedAccount.toLowerCase() !== account.toLowerCase()) {
         throw new Error("Wallet changed before requesting a challenge");
       }
       const recordId = readBytes32(input.recordId, "recordId");
-      if (typeof input.grantId !== "bigint" || input.grantId <= 0n) {
+      if (!input.patientPreview && (typeof input.grantId !== "bigint" || input.grantId <= 0n)) {
         throw new Error("Expected a positive grantId bigint");
       }
       const origin = new URL(input.gatewayOrigin).origin;
-      const challengeRes = await fetchFn(`${origin}/challenge`, {
+      const challengeRes = await fetchFn(`${origin}${input.patientPreview ? "/patient-preview/challenge" : "/challenge"}`, {
         method: "POST",
         signal: input.signal,
         redirect: "error",
         cache: "no-store",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+        body: JSON.stringify(input.patientPreview ? { patient: account, recordId } : {
           clinician: account,
           recordId,
           mode: input.mode,
@@ -538,7 +536,7 @@ export function createWalletGuard(config: {
       input.signal?.throwIfAborted();
       if (signedState.account !== account) throw new Error("Wallet changed after signing; request a new challenge");
 
-      const readRes = await fetchFn(`${origin}/records/read`, {
+      const readRes = await fetchFn(`${origin}${input.patientPreview ? "/patient-preview/read" : "/records/read"}`, {
         method: "POST",
         signal: input.signal,
         redirect: "error",
@@ -552,6 +550,7 @@ export function createWalletGuard(config: {
       }
       const accessId = readBytes32(readRes.headers.get("x-access-id"), "X-Access-Id");
       const payload = new Uint8Array(await readRes.arrayBuffer());
+      input.signal?.throwIfAborted();
       return { status: readRes.status, accessId, payload };
     },
     destroy() {

@@ -1,10 +1,12 @@
 import { getAddress, keccak256, parseAbi, toHex, zeroAddress, zeroHash } from "viem";
 import {
-  createFrontendPublicClient, type Address, type Hash, type WalletParticipantStatus, type createWalletGuard,
+  createFrontendPublicClient, type Address, type Hash, type VerifiedDeployment, type WalletParticipantStatus, type createWalletGuard,
 } from "./integration.ts";
 import type { createTransactionController } from "./transactions.ts";
+import { recordCategoryLabel } from "./record-label.ts";
 
 const abi = parseAbi([
+  "function getRecord(bytes32 recordId) view returns ((bool exists,address patient,bytes32 facilityId,bytes32 ciphertextHash,uint16 categoryCode,bool active))",
   "function grantConsent(address clinician, bytes32 recordId, uint64 expiresAt) returns (uint256)",
   "function revokeConsent(uint256 consentId)",
   "function requestEmergency(address patient, bytes32[] recordIds, bytes32 encounterId, uint16 reasonCode, bytes32 evidenceCommitment, uint64 duration) returns (uint256)",
@@ -17,8 +19,10 @@ const abi = parseAbi([
   "function getReview(uint256 requestId) view returns ((bool exists,address reviewer,uint8 verdict,bytes32 reportCommitment,uint64 reviewedAt))",
   "function isReviewOverdue(uint256 requestId) view returns (bool)",
 ]);
+const registryAbi = parseAbi(["function isEligible(address account, bytes32 role) view returns (bool)"]);
+const clinicianRole = keccak256(toHex("CLINICIAN_ROLE"));
 
-export type AccessAction = "grant" | "revoke" | "request" | "close" | "status" | "read" | "review";
+export type AccessAction = "grant" | "revoke" | "request" | "close" | "status" | "read" | "review" | "preview";
 export type AccessRole = "observer" | "patient" | "clinician" | "auditor";
 type Fields = Record<string, string>;
 type Session = { profile: WalletParticipantStatus; role: AccessRole; signal: AbortSignal };
@@ -95,8 +99,8 @@ export function createAccessActions(config: {
     const current = await guard.inspect();
     session.signal.throwIfAborted();
     if (!same(current.account, session.profile.account)) throw new Error("Akun wallet berubah. Buka kembali aksi.");
-    if (action === "grant" && (session.role !== "patient" || !current.participant.eligibleRoles.includes("PATIENT_ROLE"))) {
-      throw new Error("Pemberian izin memerlukan kredensial pasien yang aktif.");
+    if ((action === "grant" || action === "preview") && (session.role !== "patient" || !current.participant.eligibleRoles.includes("PATIENT_ROLE"))) {
+      throw new Error("Aksi ini memerlukan kredensial pasien yang aktif.");
     }
     if ((action === "request" || action === "read")
       && (session.role !== "clinician" || !current.participant.eligibleRoles.includes("CLINICIAN_ROLE"))) {
@@ -107,6 +111,33 @@ export function createAccessActions(config: {
       throw new Error("Aksi ini memerlukan kredensial auditor yang aktif.");
     }
     return current;
+  }
+
+  async function ownedRecord(recordId: Hash, account: Address, verified: VerifiedDeployment) {
+    const record = await client.readContract({ ...target, blockNumber: verified.blockNumber, functionName: "getRecord", args: [recordId] });
+    if (!record.exists || !record.active || !same(record.patient, account)) throw new Error("Rekam medis aktif tidak ditemukan untuk pasien ini.");
+    return record;
+  }
+
+  async function resolveGrant(fields: Fields, account: Address, verified: VerifiedDeployment) {
+    const clinician = address(fields.clinician, "Alamat tenaga medis");
+    const recordId = hash(fields.recordId, "ID rekam medis");
+    const expires = Date.parse(fields.expiresAt);
+    if (!Number.isFinite(expires) || expires <= Number(verified.blockTimestamp) * 1_000) throw new Error("Waktu berakhir harus setelah waktu blok terbaru.");
+    const [record, eligible] = await Promise.all([
+      ownedRecord(recordId, account, verified),
+      client.readContract({ address: guard.getState().contracts.ParticipantRegistry, abi: registryAbi,
+        functionName: "isEligible", args: [clinician, clinicianRole], blockNumber: verified.blockNumber }),
+    ]);
+    if (!eligible) throw new Error("Tenaga medis tidak memiliki kredensial aktif.");
+    return { clinician, recordId, expiresAt: BigInt(Math.floor(expires / 1_000)), title: recordCategoryLabel(record.categoryCode) };
+  }
+
+  async function prepareGrant(fields: Fields, session: Session) {
+    const { account, verified } = await verify(session, "grant");
+    const result = await resolveGrant(fields, account, verified);
+    session.signal.throwIfAborted();
+    return result;
   }
 
   async function submit(
@@ -124,14 +155,18 @@ export function createAccessActions(config: {
 
     switch (action) {
       case "grant": {
-        const clinician = address(fields.clinician, "Alamat tenaga medis");
+        const reviewed = await resolveGrant(fields, account, verified);
+        return send("grantConsent", [reviewed.clinician, reviewed.recordId, reviewed.expiresAt],
+          `Izin baca terkonfirmasi untuk ${reviewed.title}. ID izin akan muncul di riwayat setelah sinkronisasi.`);
+      }
+      case "preview": {
         const recordId = hash(fields.recordId, "ID rekam medis");
-        const expires = Date.parse(fields.expiresAt);
-        if (!Number.isFinite(expires) || expires <= Number(verified.blockTimestamp) * 1_000) {
-          throw new Error("Waktu berakhir harus setelah waktu blok terbaru.");
-        }
-        return send("grantConsent", [clinician, recordId, BigInt(Math.floor(expires / 1_000))],
-          "Izin baca terkonfirmasi. ID izin akan muncul di riwayat setelah sinkronisasi.");
+        const record = await ownedRecord(recordId, account, verified);
+        const signal = AbortSignal.any([session.signal, AbortSignal.timeout(60_000)]);
+        onProgress("Setujui tanda tangan wallet untuk memverifikasi kepemilikan rekam medis.");
+        const result = await guard.signGatewayRead({ gatewayOrigin: config.gatewayUrl, recordId, patientPreview: true, expectedAccount: account, signal });
+        signal.throwIfAborted();
+        return { message: `${recordCategoryLabel(record.categoryCode)} · Pratinjau pasien terverifikasi · ID pratinjau ${result.accessId}`, payload: result.payload };
       }
       case "revoke": {
         const consentId = id(fields.id);
@@ -241,5 +276,5 @@ export function createAccessActions(config: {
       }
     }
   }
-  return { submit };
+  return { submit, prepareGrant };
 }

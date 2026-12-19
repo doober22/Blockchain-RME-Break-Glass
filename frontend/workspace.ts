@@ -1,6 +1,7 @@
 import type { AuditEvent, AuditReviewItem, AuditRole, IndexedRecord, IndexedConsent, RequestSummary, Workspace } from "../audit/types.ts";
 import type { WalletParticipantStatus } from "./integration.ts";
 import type { AccessAction } from "./access.ts";
+import { recordCategoryLabel } from "./record-label.ts";
 
 type View = "overview" | "records" | "history" | "notifications" | "reviews" | "consents" | "emergencies";
 const views: Record<View, { title: string; description: string }> = {
@@ -96,15 +97,18 @@ export function createWorkspaceView(config: {
     const summary = node("summary", "record-summary");
     const identity = node("span", "record-identity");
     const name = node("span");
-    name.append(node("span", "primary-text", shortId(record.recordId)), node("span", "secondary-text", `Kategori ${record.categoryCode}`));
+    name.append(node("span", "primary-text", recordCategoryLabel(record.categoryCode)), node("span", "secondary-text", shortId(record.recordId)));
     identity.append(icon("record"), name);
     summary.append(identity, node("span", "secondary-column secondary-text data-value", shortId(record.facilityId)),
       node("span", record.active ? "tag" : "tag tag-muted", record.active ? "Aktif" : "Nonaktif"), icon("chevron", "expand-icon"));
     row.append(summary, details([
       ["ID rekam medis", record.recordId], ["Pasien", record.patient], ["Fasilitas penerbit", record.facilityId],
-      ["Kategori", String(record.categoryCode)], ["Hash ciphertext", record.ciphertextHash],
+      ["Kategori", `${recordCategoryLabel(record.categoryCode)} (${record.categoryCode})`], ["Hash ciphertext", record.ciphertextHash],
     ]));
-    if (record.active && role === "patient") rowAction(row, "grant", "Beri izin baca", { recordId: record.recordId });
+    if (record.active && role === "patient") {
+      rowAction(row, "preview", "Lihat isi rekam medis", { recordId: record.recordId });
+      rowAction(row, "grant", "Beri izin baca", { recordId: record.recordId });
+    }
     if (record.active && role === "clinician") rowAction(row, "read", "Baca rekam medis", { recordId: record.recordId });
     return retainRow(row, `record:${record.recordId}`, JSON.stringify(record));
   }
@@ -223,8 +227,8 @@ export function createWorkspaceView(config: {
     const row = node("details", "activity-row");
     const summary = node("summary", "activity-summary");
     const labels = { active: "Aktif", expired: "Kedaluwarsa", revoked: "Dicabut" };
-    summary.append(node("strong", "activity-copy", `Izin #${item.consentId} · ${shortId(item.recordId)}`), node("span", "tag", labels[item.status]));
-    row.append(summary, details([["Pasien", item.patient], ["Tenaga medis", item.clinician], ["Rekam medis", item.recordId],
+    summary.append(node("strong", "activity-copy", `Izin #${item.consentId} · ${recordCategoryLabel(item.categoryCode)}`), node("span", "tag", labels[item.status]));
+    row.append(summary, details([["Pasien", item.patient], ["Tenaga medis", item.clinician], ["Rekam medis", `${recordCategoryLabel(item.categoryCode)} · ${item.recordId}`],
       ["Berlaku hingga", timestamp(item.expiresAt)], ["Transaksi grant", item.transactionHash]]));
     if (item.status === "active" && role === "patient") rowAction(row, "revoke", "Cabut izin", { id: item.consentId });
     if (item.status === "active" && role === "clinician") rowAction(row, "read", "Periksa dan baca", { id: item.consentId, recordId: item.recordId, mode: "0" });
@@ -237,11 +241,11 @@ export function createWorkspaceView(config: {
     const expiry = item.effectiveStatus === "pending" ? item.decisionDeadline : item.effectiveStatus === "active" ? item.expiresAt : 0;
     const timeLeft = expiry && data?.status.chainTimestamp !== undefined ? Math.max(0, expiry - data.status.chainTimestamp) : undefined;
     summary.append(node("strong", "activity-copy", `Permintaan #${item.requestId} · ${item.recordIds.length} rekam medis`), node("span", "tag", `${labels[item.effectiveStatus]}${timeLeft !== undefined ? ` · ${timeLeft} detik` : ""}`));
-    row.append(summary, details([["Pasien", item.patient], ["Tenaga medis", item.clinician], ["Scope", item.recordIds.join("\n")],
+    row.append(summary, details([["Pasien", item.patient], ["Tenaga medis", item.clinician], ["Scope", item.recordIds.map((id) => `${recordCategoryLabel(item.recordCategories?.[id])} · ${id}`).join("\n")],
       ["Batas keputusan oracle", timestamp(item.decisionDeadline)], ["Akses berlaku hingga", timestamp(item.expiresAt)], ["Transaksi request", item.transactionHash]]));
     rowAction(row, "status", "Periksa status dan aksi", { id: item.requestId });
     if (item.effectiveStatus === "active" && role === "clinician") {
-      for (const recordId of item.recordIds) rowAction(row, "read", `Baca ${shortId(recordId)}`, { id: item.requestId, recordId, mode: "1" });
+      for (const recordId of item.recordIds) rowAction(row, "read", `Baca ${recordCategoryLabel(item.recordCategories?.[recordId])}`, { id: item.requestId, recordId, mode: "1" });
     }
     if (item.effectiveStatus === "active" && role !== "auditor") rowAction(row, "close", "Tutup akses", { id: item.requestId });
     return retainRow(row, `emergency:${item.requestId}`, JSON.stringify([item, timeLeft]));

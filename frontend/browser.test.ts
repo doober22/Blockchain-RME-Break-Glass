@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { JSDOM } from "jsdom";
-import { decodeFunctionData, encodeFunctionResult, type Abi, type Hex } from "viem";
+import { decodeFunctionData, encodeFunctionResult, getAddress, type Abi, type Hex } from "viem";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
 import { createFrontendServer } from "./server.ts";
 import { parseDeploymentManifest, type Eip1193Provider } from "./integration.ts";
@@ -27,7 +27,8 @@ async function pageFixture(t: TestContext, alteredCode = false, withGateway = fa
   const manifest = parseDeploymentManifest(JSON.parse(await readFile(
     new URL("../smart-contract/deployments/1337.json", import.meta.url), "utf8",
   )));
-  const patient = "0x1111111111111111111111111111111111111111" as const;
+  const patientSigner = privateKeyToAccount(generatePrivateKey());
+  const patient = patientSigner.address.toLowerCase() as Hex;
   const clinicianSigner = privateKeyToAccount(generatePrivateKey());
   const clinician = clinicianSigner.address;
   const auditor = "0x3333333333333333333333333333333333333333";
@@ -49,10 +50,15 @@ async function pageFixture(t: TestContext, alteredCode = false, withGateway = fa
   if (withGateway) {
     const directory = await mkdtemp(join(tmpdir(), "rme-frontend-"));
     const auditPath = join(directory, "delivery.jsonl");
+    const previewAuditPath = join(directory, "patient-preview.jsonl");
     const gateway = createGateway({
       gateway: manifest.deployer, controller: manifest.contracts.MedicalAccessController,
-      origin: () => gatewayUrl, frontendOrigins: allowedOrigins, auditPath,
+      origin: () => gatewayUrl, frontendOrigins: allowedOrigins, auditPath, previewAuditPath,
       chain: {
+        async checkPatient(scope) {
+          if (scope.patient.toLowerCase() !== patient || grantBlocked) throw new ReadDenied("denied");
+          return { record: { exists: true, active: true, patient, facilityId: hash(2), categoryCode: 1, ciphertextHash: hash(212) }, blockNumber: 24n, blockHash: hash(24) };
+        },
         async check() {
           if (grantBlocked) throw new ReadDenied("denied");
           return { exists: true, active: true, patient, facilityId: hash(2), categoryCode: 1, ciphertextHash: hash(212) };
@@ -77,6 +83,7 @@ async function pageFixture(t: TestContext, alteredCode = false, withGateway = fa
     t.after(async () => {
       await new Promise<void>((resolve, reject) => gateway.close((error) => error ? reject(error) : resolve()));
       await unlink(auditPath).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
+      await unlink(previewAuditPath).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
       await rmdir(directory);
     });
   }
@@ -151,6 +158,7 @@ async function pageFixture(t: TestContext, alteredCode = false, withGateway = fa
       }
       if (method === "personal_sign") {
         const [message, sender] = params as [string, string];
+        if (sender.toLowerCase() === patient) return patientSigner.signMessage({ message });
         assert.equal(sender.toLowerCase(), clinician.toLowerCase());
         return clinicianSigner.signMessage({ message });
       }
@@ -168,8 +176,9 @@ async function pageFixture(t: TestContext, alteredCode = false, withGateway = fa
       if (body.method === "eth_blockNumber") result = "0x10";
       const call = (body.params as [{ to: string; data: Hex }] | undefined)?.[0];
       if (body.method === "eth_call" && call?.to.toLowerCase() === manifest.contracts.MedicalAccessController.toLowerCase()) {
-        const { functionName } = decodeFunctionData({ abi, data: call.data });
+        const { functionName, args } = decodeFunctionData({ abi, data: call.data });
         const values: Record<string, unknown> = {
+          getRecord: { ...(records.find((record) => record.recordId === args?.[0]) ?? { recordId: hash(0), patient, facilityId: hash(2), ciphertextHash: hash(0), categoryCode: 0, active: false }), exists: records.some((record) => record.recordId === args?.[0]) },
           getConsent: { exists: true, patient, clinician, recordId: hash(100), createdAt: 1_699_999_999n, expiresAt: 1_700_000_999n, revoked: false },
           getRequest: {
             exists: true, patient, clinician: selfReview ? auditor : clinician, requesterFacilityId: hash(2), encounterId: hash(300), reasonCode: 1,
@@ -329,8 +338,19 @@ test("patient action forms send grant, revoke, and close to the verified control
   page.click("connect-wallet");
   await waitFor(() => !page.element("access-panel").hidden, "verified patient can manage access");
   const recordId = hash(100);
-  const expiresAt = "2030-01-02T12:00";
-  page.action("grant", { recordId, clinician: page.clinician, expiresAt });
+  const expiresAt = "2030-01-03T12:00";
+  page.action("grant", { recordId, clinician: page.clinician, expiresAt: "2030-01-02T12:00" });
+  await waitFor(() => /Bagikan Triage/.test(page.element("access-fields").textContent!), "review identifies record before signing");
+  assert.equal(page.submissions.length, 0);
+  assert.match(page.element("access-fields").textContent!, /Hanya satu rekam medis/);
+  const expiryInput = page.element("access-form").querySelector<HTMLInputElement>('[name="expiresAt"]')!;
+  expiryInput.value = expiresAt;
+  expiryInput.dispatchEvent(new expiryInput.ownerDocument.defaultView!.Event("input", { bubbles: true }));
+  assert.equal(page.element("access-fields").querySelector("#consent-confirmation"), null);
+  page.click("access-submit");
+  await waitFor(() => /Bagikan Triage/.test(page.element("access-fields").textContent!), "edited expiry requires another review");
+  assert.equal(page.submissions.length, 0);
+  page.click("access-submit");
   await waitFor(() => /Izin baca terkonfirmasi/.test(page.element("access-result").textContent!), "grant receipt confirmed");
   page.action("revoke", { id: "3" });
   await waitFor(() => /Pencabutan izin terkonfirmasi/.test(page.element("access-result").textContent!), "revocation receipt confirmed");
@@ -342,6 +362,27 @@ test("patient action forms send grant, revoke, and close to the verified control
     ["closeEmergency", [5n, 0]],
   ]);
   assert.ok(page.submissions.every(({ from }) => from.toLowerCase() === page.patient));
+});
+
+test("patient sees readable record names and previews their own record without a clinician authorization", async (t) => {
+  const page = await pageFixture(t, false, true);
+  page.setAccounts([page.patient]); page.click("connect-wallet");
+  await waitFor(() => !page.element("access-panel").hidden, "patient connected");
+  await waitFor(() => /Triage/.test(page.element("workspace-content").textContent!), "readable catalogue");
+  assert.match(page.element("workspace-content").textContent!, /Riwayat Medis/);
+  assert.match(page.element("workspace-content").textContent!, /Kategori 3/);
+  assert.match(page.element("workspace-content").textContent!, new RegExp(hash(100)));
+  page.action("preview", { recordId: hash(100) });
+  await waitFor(() => !page.element("access-payload").hidden, "patient preview delivered");
+  assert.match(page.element("access-result").textContent!, /Pratinjau pasien terverifikasi/);
+  assert.match(page.element("access-payload").textContent!, /<script>synthetic<\/script>/);
+  assert.equal(page.element("access-payload").querySelector("script"), null);
+  assert.doesNotMatch(page.element("workspace-content").textContent!, /<script>synthetic/);
+  assert.doesNotMatch([...page.storage.values()].join(" "), /<script>synthetic/);
+  assert.equal(page.submissions.length, 0);
+  assert.deepEqual(page.delivered, []);
+  page.setAccounts([page.clinician]);
+  assert.equal(page.element("access-payload").textContent, "");
 });
 
 test("clinician request validates scope and shows effective oracle status before reading", async (t) => {
@@ -356,7 +397,7 @@ test("clinician request validates scope and shows effective oracle status before
   assert.equal(page.submissions.length, 0);
   page.action("request", { ...request, recordIds: `${other}\n${record}` });
   await waitFor(() => /menunggu keputusan oracle/.test(page.element("access-result").textContent!), "submission remains pending");
-  assert.deepEqual(page.submissions[0]?.args, [page.patient, [record, other], request.encounter, 1, request.evidence, 900n]);
+  assert.deepEqual(page.submissions[0]?.args, [getAddress(page.patient), [record, other], request.encounter, 1, request.evidence, 900n]);
   for (const [effective, label] of [[0, "Menunggu"], [1, "Ditolak"], [2, "Aktif"], [3, "Ditutup"], [4, "Kedaluwarsa"]] as const) {
     page.setRequestStatus(effective);
     page.action("status", { id: "5" });

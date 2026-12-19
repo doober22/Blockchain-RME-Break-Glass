@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -15,6 +15,7 @@ import {
   getAddress,
   keccak256,
   parseAbiParameters,
+  parseAbi,
   parseTransaction,
   recoverTransactionAddress,
   toHex,
@@ -42,6 +43,7 @@ const MISUSE_CLOSURE_CODE = 65_535;
 
 const combinedAbi = [
   ...controllerAbi,
+  ...parseAbi(["function getFacility(bytes32 facilityId) view returns ((bool exists,bool active))"]),
   {
     type: "function",
     name: "ORACLE_ROLE",
@@ -497,6 +499,11 @@ function createEndToEndConsortiumLedger(config: {
             },
           });
         }
+        if (decoded.functionName === "getFacility") {
+          const [facilityId] = decoded.args as [Hex];
+          const value = facilities.get(facilityId.toLowerCase() as Hex);
+          return encodeFunctionResult({ abi: combinedAbi, functionName: "getFacility", result: { exists: value !== undefined, active: value === true } });
+        }
         if (decoded.functionName === "getRecord") {
           const [recordId] = decoded.args as [Hex];
           const rec = records.get(recordId.toLowerCase() as Hex);
@@ -698,12 +705,88 @@ function createEndToEndConsortiumLedger(config: {
     registerFacility,
     registerParticipant,
     registerRecord,
+    setFacilityActive: (id: Hex, active: boolean) => facilities.set(id.toLowerCase() as Hex, active),
+    setRecordActive: (id: Hex, active: boolean) => { records.get(id.toLowerCase() as Hex)!.active = active; },
     grantConsent,
     requestEmergency,
     closeEmergency,
     submitReview,
   };
 }
+
+test("patient preview verifies current ownership, integrity, challenge purpose and separate audit", async (t) => {
+  const controller: Address = "0x1111111111111111111111111111111111111111";
+  const registry: Address = "0x2222222222222222222222222222222222222222";
+  const patient = privateKeyToAccount(generatePrivateKey());
+  const other = privateKeyToAccount(generatePrivateKey());
+  const doctor = privateKeyToAccount(generatePrivateKey());
+  const gateway = privateKeyToAccount(generatePrivateKey());
+  const facility = bytes32(1), otherFacility = bytes32(2), recordId = bytes32(3);
+  const timestamp = BigInt(Math.floor(Date.now() / 1000));
+  const ledger = createEndToEndConsortiumLedger({ controller, registry, initialTimestamp: timestamp });
+  const activeUntil = timestamp + 3600n;
+  ledger.registerFacility(facility); ledger.registerFacility(otherFacility);
+  ledger.registerParticipant(patient.address, PATIENT_ROLE, facility, activeUntil);
+  ledger.registerParticipant(other.address, PATIENT_ROLE, facility, activeUntil);
+  ledger.registerParticipant(doctor.address, CLINICIAN_ROLE, facility, activeUntil);
+  ledger.registerParticipant(gateway.address, GATEWAY_ROLE, facility, activeUntil);
+  const directory = await mkdtemp(join(tmpdir(), "rme-owner-preview-"));
+  const store = recordStore(join(directory, "records"), randomBytes(32));
+  const plaintext = Buffer.from("private-synthetic-preview-note");
+  const commitment = await store.put(recordId, plaintext);
+  ledger.registerRecord(gateway.address, recordId, patient.address, commitment);
+  const clinicianAudit = join(directory, "delivery.jsonl"), previewAudit = join(directory, "patient-preview.jsonl");
+  const chain = await connectGateway({ controller, registry, rpcUrl: "http://127.0.0.1:8545", account: gateway,
+    genesisHash: ledger.genesisHash, transport: ledger.transport, clock: ledger.getTimestamp });
+  let time = Date.now();
+  let origin = "";
+  const server = createGateway({ chain, store, auditPath: clinicianAudit, previewAuditPath: previewAudit,
+    gateway: gateway.address, controller, origin: () => origin, challengeClock: () => time });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  t.after(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); await rm(directory, { recursive: true, force: true }); });
+  const post = (path: string, value: object) => fetch(origin + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) });
+  async function proof(owner: PrivateKeyAccount, signer = owner) {
+    const res = await post("/patient-preview/challenge", { patient: owner.address, recordId });
+    assert.equal(res.status, 201);
+    const { nonce, message } = await res.json() as { nonce: Hex; message: string };
+    assert.match(message, /patient-owned record preview/);
+    return { nonce, signature: await signer.signMessage({ message }) };
+  }
+  const read = async (owner: PrivateKeyAccount) => post("/patient-preview/read", await proof(owner));
+  const valid = await proof(patient);
+  assert.equal((await post("/records/read", valid)).status, 401);
+  const first = await post("/patient-preview/read", valid);
+  assert.equal(first.status, 200); assert.equal(first.headers.get("cache-control"), "no-store");
+  assert.deepEqual(Buffer.from(await first.arrayBuffer()), plaintext);
+  assert.equal((await post("/patient-preview/read", valid)).status, 401);
+  assert.equal((await post("/patient-preview/read", await proof(patient, other))).status, 401);
+  const expired = await proof(patient); time += 31_000;
+  assert.equal((await post("/patient-preview/read", expired)).status, 401);
+  assert.equal((await read(other)).status, 403);
+  assert.equal((await read(doctor)).status, 403);
+  ledger.registerParticipant(patient.address, CLINICIAN_ROLE, facility, activeUntil);
+  assert.equal((await read(patient)).status, 403); // Same owner address but wrong role.
+  ledger.registerParticipant(patient.address, PATIENT_ROLE, facility, timestamp);
+  assert.equal((await read(patient)).status, 403);
+  ledger.registerParticipant(patient.address, PATIENT_ROLE, facility, activeUntil);
+  ledger.setRecordActive(recordId, false); assert.equal((await read(patient)).status, 403); ledger.setRecordActive(recordId, true);
+  ledger.setFacilityActive(facility, false); assert.equal((await read(patient)).status, 403); ledger.setFacilityActive(facility, true);
+  ledger.registerParticipant(gateway.address, GATEWAY_ROLE, otherFacility, activeUntil);
+  assert.equal((await read(patient)).status, 403);
+  ledger.registerParticipant(gateway.address, GATEWAY_ROLE, facility, activeUntil);
+  const encryptedFile = recordFile(join(directory, "records"), recordId);
+  const encrypted = await readFile(encryptedFile);
+  await writeFile(encryptedFile, Buffer.from("tampered"));
+  assert.equal((await read(patient)).status, 502);
+  const log = await readFile(previewAudit, "utf8");
+  assert.doesNotMatch(log, /private-synthetic-preview-note|signature|nonce|grantId|transaction/);
+  assert.match(log, /preview_authorized/); assert.match(log, /response_finished/); assert.match(log, /denied/); assert.match(log, /integrity_failed/);
+  await assert.rejects(readFile(clinicianAudit), { code: "ENOENT" });
+  await writeFile(encryptedFile, encrypted);
+  await rm(previewAudit); await mkdir(previewAudit);
+  assert.equal((await read(patient)).status, 503); // Required pre-release audit write failed.
+});
 
 test("facility gateway enforces emergency break-glass grants end to end with oracle resolution, scope, closure, misuse review, expiry, and integrity checks", async (t) => {
   const controller: Address = "0x1111111111111111111111111111111111111111";

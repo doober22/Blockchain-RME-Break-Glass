@@ -2,6 +2,7 @@ import type { WalletParticipantStatus } from "./integration.ts";
 import { parseEmergencyHandoff, prepareReviewReport, type AccessAction, type AccessRole, type createAccessActions } from "./access.ts";
 import type { TransactionState } from "./transactions.ts";
 import type { IndexedRecord, Workspace } from "../audit/types.ts";
+import { recordCategoryLabel } from "./record-label.ts";
 
 const labels: Record<AccessAction, string> = {
   grant: "Beri izin baca",
@@ -10,6 +11,7 @@ const labels: Record<AccessAction, string> = {
   close: "Tutup akses darurat",
   status: "Periksa status permintaan",
   read: "Baca rekam medis",
+  preview: "Lihat isi rekam medis",
   review: "Kirim tinjauan",
 };
 type Field = { name: string; label: string; max?: number; numeric?: boolean; value?: string; multiline?: boolean; type?: string };
@@ -32,11 +34,13 @@ const fields: Record<AccessAction, Field[]> = {
   close: [requestId, { name: "reason", label: "Kode penutupan (0–65.534)", numeric: true, max: 5, value: "0" }],
   status: [requestId],
   read: [record, { ...requestId, label: "ID izin atau permintaan" }],
+  preview: [record],
   review: [requestId, { name: "commitment", label: "Komitmen laporan (32 byte)", max: 66 }],
 };
 const descriptions: Partial<Record<AccessAction, string>> = {
   request: "Gunakan ID encounter dan komitmen yang disediakan fasilitas. Oracle akan memeriksa permintaan.",
   read: "Pilih jenis akses sesuai ID. Konfirmasikan tanda tangan challenge dari gateway di wallet.",
+  preview: "Pratinjau pribadi pasien. Gateway memeriksa kepemilikan sebelum membuka isi rekam medis.",
   review: "Tinjauan hanya dapat dikirim sekali. Gunakan komitmen laporan dari pemeriksaan di luar chain. Dugaan penyalahgunaan menutup grant yang masih berstatus aktif.",
 };
 
@@ -65,9 +69,21 @@ export function createAccessView(config: {
   let countdown: ReturnType<typeof setInterval> | undefined;
   let records: IndexedRecord[] = [];
   let clinicians: NonNullable<Workspace["clinicians"]> = [];
+  let reviewedGrantKey: string | undefined;
+
+  function values() {
+    return Object.fromEntries([...form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("[name]")]
+      .map((field) => [field.name, field.value.trim()]));
+  }
+
+  function resetGrantReview() {
+    reviewedGrantKey = undefined;
+    document.getElementById("consent-confirmation")?.remove();
+    if (select.value === "grant") submit.textContent = "Tinjau izin baca";
+  }
 
   function updateSuggestions() {
-    const lists = [["recordId", records.filter((item) => item.active).map((item) => ({ value: item.recordId, label: `Kategori ${item.categoryCode}` }))],
+    const lists = [["recordId", records.filter((item) => item.active).map((item) => ({ value: item.recordId, label: recordCategoryLabel(item.categoryCode) }))],
       ["clinician", clinicians.map((item) => ({ value: item.account, label: "Tenaga medis terdaftar" }))]] as const;
     for (const [name, options] of lists) {
       const list = fieldset.querySelector<HTMLDataListElement>(`#suggest-${name}`);
@@ -89,7 +105,7 @@ export function createAccessView(config: {
 
   function updateControls() {
     const transaction = config.getTransaction();
-    const transactionAction = !["read", "status"].includes(select.value);
+    const transactionAction = !["read", "preview", "status"].includes(select.value);
     const pending = transaction.status === "submitted";
     submit.disabled = busy || (transactionAction && (pending || transaction.status === "awaiting_signature"));
     receipt.hidden = !pending || transaction.account !== profile?.account;
@@ -98,6 +114,7 @@ export function createAccessView(config: {
 
   function renderFields(prefill: Record<string, string> = {}) {
     clearInterval(countdown);
+    resetGrantReview();
     const action = select.value as AccessAction;
     fieldset.replaceChildren();
     help.textContent = descriptions[action] ?? "";
@@ -192,7 +209,7 @@ export function createAccessView(config: {
       });
       reportLabel.append(generate, download); fieldset.append(reportLabel);
     }
-    submit.textContent = labels[action];
+    submit.textContent = action === "grant" ? "Tinjau izin baca" : labels[action];
     updateSuggestions();
     updateControls();
   }
@@ -202,25 +219,53 @@ export function createAccessView(config: {
     renderFields();
   });
 
+  form.addEventListener("input", () => { if (select.value === "grant" && reviewedGrantKey) resetGrantReview(); });
+  form.addEventListener("change", () => { if (select.value === "grant" && reviewedGrantKey) resetGrantReview(); });
+
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const action = select.value as AccessAction;
     if (!profile || !available.includes(action) || submit.disabled) return;
     const { signal } = session;
-    const values = Object.fromEntries(
-      [...form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("[name]")]
-        .map((field) => [field.name, field.value.trim()]),
-    );
+    const fields = values();
+    const signingGrant = action === "grant" && reviewedGrantKey === JSON.stringify(fields);
+    const grantInputs = signingGrant ? [...fieldset.querySelectorAll<HTMLInputElement>("input")] : [];
+    for (const input of grantInputs) input.disabled = true;
     busy = true;
     select.disabled = true;
     clearResult();
     show("Memeriksa wallet dan jaringan…");
     updateControls();
     try {
-      const result = await config.actions.submit(action, values, { profile, role, signal },
+      if (action === "grant") {
+        const key = JSON.stringify(fields);
+        if (reviewedGrantKey !== key) {
+          const reviewed = await config.actions.prepareGrant(fields, { profile, role, signal });
+          if (signal.aborted || JSON.stringify(values()) !== key) { resetGrantReview(); show("Data berubah. Tinjau izin baca kembali."); return; }
+          resetGrantReview();
+          const review = document.createElement("section");
+          review.id = "consent-confirmation"; review.className = "consent-confirmation";
+          const title = document.createElement("h3"); title.textContent = `Bagikan ${reviewed.title}`;
+          const details = document.createElement("dl"); details.className = "detail-grid review-detail";
+          const summary = [["Rekam medis", reviewed.title], ["ID rekam medis", reviewed.recordId], ["Tenaga medis", reviewed.clinician],
+            ["Berlaku hingga", new Date(Number(reviewed.expiresAt) * 1000).toLocaleString("id-ID")], ["Scope", "Hanya satu rekam medis yang dipilih"]];
+          for (const [label, value] of summary) { const term = document.createElement("dt"); term.textContent = label!; const data = document.createElement("dd"); data.textContent = value!; details.append(term, data); }
+          review.append(title, details); fieldset.append(review);
+          reviewedGrantKey = key; submit.textContent = "Tanda tangani izin baca";
+          show("Periksa rincian izin ini. Lanjutkan jika Anda setuju untuk membagikan record tersebut.");
+          return;
+        }
+      }
+      const result = await config.actions.submit(action, fields, { profile, role, signal },
         (message) => { if (!signal.aborted) show(message); });
       if (signal.aborted) return;
       show(result.message);
+      if (action === "grant") { reviewedGrantKey = undefined; submit.textContent = "Tinjau izin baca"; }
+      if (action === "preview" && result.payload) {
+        const follow = document.createElement("button"); follow.type = "button"; follow.className = "button button-secondary";
+        follow.textContent = "Beri izin baca untuk rekam medis ini";
+        follow.addEventListener("click", () => open("grant", { recordId: fields.recordId })); nextActions.append(follow);
+      }
       if (result.objectId && action === "request") {
         select.value = "status";
         renderFields({ id: result.objectId });
@@ -294,13 +339,15 @@ export function createAccessView(config: {
     } catch (error) {
       if (signal.aborted) return;
       const message = error instanceof Error ? error.message : "";
-      if (/\(403\)/.test(message)) show("Gateway menolak akses. Periksa jenis akses, ID, scope, dan masa berlaku.");
+      if (action === "grant") resetGrantReview();
+      if (/\(403\)/.test(message)) show(action === "preview" ? "Gateway menolak pratinjau. Periksa kepemilikan dan kredensial pasien." : "Gateway menolak akses. Periksa jenis akses, ID, scope, dan masa berlaku.");
       else if (/\(502\)/.test(message)) show("Gateway tidak dapat memverifikasi integritas rekam medis.");
       else if (/\(401\)|4001|rejected the request/i.test(message)) show("Tanda tangan dibatalkan atau challenge kedaluwarsa. Minta pembacaan baru.");
       else if (/wallet changed|wallet_disconnected|chain ID/i.test(message)) show("Wallet atau jaringan berubah. Sambungkan kembali untuk melanjutkan.");
       else if (/fetch|HTTP|503|timeout|RPC|eth_call/i.test(message) || message.includes("\n")) show("Layanan belum merespons. Periksa koneksi Besu dan gateway.");
       else show(message || "Aksi gagal. Periksa data dan coba kembali.");
     } finally {
+      for (const input of grantInputs) input.disabled = false;
       if (!signal.aborted) {
         busy = false;
         select.disabled = false;
@@ -327,7 +374,12 @@ export function createAccessView(config: {
     }
   });
   section.addEventListener("toggle", () => {
-    if (!section.open) { payload.replaceChildren(); payload.hidden = true; }
+    if (!section.open) {
+      if (["preview", "read"].includes(select.value)) {
+        session.abort(); session = new AbortController(); busy = false; select.disabled = false; clearResult(); updateControls();
+      } else { payload.replaceChildren(); payload.hidden = true; }
+      if (select.value === "grant") resetGrantReview();
+    }
   });
 
   function open(action: AccessAction, prefill: Record<string, string>) {
@@ -351,7 +403,7 @@ export function createAccessView(config: {
       section.open = false;
       clearResult();
       available = [];
-      if (role === "patient") available.push("grant", "revoke", "close", "status");
+      if (role === "patient") available.push("preview", "grant", "revoke", "close", "status");
       else if (role === "clinician") available.push("read", "request", "close", "status");
       else if (role === "auditor") available.push("status", "review");
       else if (role === "observer" && profile?.exists) available.push("revoke", "close", "status");

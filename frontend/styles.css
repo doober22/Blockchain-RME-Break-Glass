@@ -236,6 +236,8 @@ details[open] > summary .expand-icon { transform: rotate(180deg); }
 }
 .row-action { margin: 0 16px 14px; }
 .role-actions:not([hidden]) { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+.consent-confirmation { grid-column: 1 / -1; border: 1px solid var(--border); border-radius: 8px; padding: 14px; background: var(--raised); }
+.consent-confirmation h3 { margin: 0 0 10px; }
 .wallet-status button, .wallet-status a { margin-left: 8px; }
 .toast { overflow-wrap: anywhere; max-width: min(560px, calc(100vw - 28px)); }
 #access-payload h3 { margin-bottom: 4px; }

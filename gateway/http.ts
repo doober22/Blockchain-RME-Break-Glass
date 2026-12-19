@@ -8,6 +8,7 @@ import {
   ReadDenied,
   type AccessMode,
   type NormalizedReadScope,
+  type PatientPreviewScope,
   type connectGateway,
 } from "./chain.ts";
 import { RecordIntegrityError, type recordStore } from "./records.ts";
@@ -107,6 +108,14 @@ function readScope(input: Record<string, unknown>): NormalizedReadScope {
   };
 }
 
+function patientScope(input: Record<string, unknown>): PatientPreviewScope {
+  const { patient, recordId } = input;
+  if (typeof patient !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(patient) || /^0x0{40}$/.test(patient)
+      || typeof recordId !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(recordId) || /^0x0{64}$/.test(recordId)
+      || Object.keys(input).some((key) => !["patient", "recordId"].includes(key))) throw new HttpError(400, "invalid_scope");
+  return { patient: getAddress(patient.toLowerCase()), recordId: recordId.toLowerCase() as Hex };
+}
+
 function buildChallengeMessage(config: {
   origin: string;
   controller: string;
@@ -163,14 +172,19 @@ function sendRecord(res: ServerResponse, record: Buffer, accessId: Hex) {
 }
 
 export function createGateway(config: {
-  chain: Awaited<ReturnType<typeof connectGateway>>; store: ReturnType<typeof recordStore>; auditPath: string;
+  chain: Omit<Awaited<ReturnType<typeof connectGateway>>, "checkPatient"> & Partial<Pick<Awaited<ReturnType<typeof connectGateway>>, "checkPatient">>;
+  store: ReturnType<typeof recordStore>; auditPath: string; previewAuditPath?: string;
   gateway: string; controller: string; origin: () => string; frontendOrigins?: readonly string[];
+  challengeClock?: () => number;
 }) {
   const challenges = new Map<Hex, { scope: NormalizedReadScope; message: string; expiresAt: number }>();
+  const previews = new Map<Hex, { scope: PatientPreviewScope; message: string; expiresAt: number }>();
+  const nowMs = config.challengeClock ?? Date.now;
   let authorizing = false;
   return createServer({ requestTimeout: 10_000, headersTimeout: 5_000, connectionsCheckingInterval: 1_000 }, async (req, res) => {
     try {
-      if (req.url !== "/challenge" && req.url !== "/records/read") {
+      const previewRoute = req.url === "/patient-preview/challenge" || req.url === "/patient-preview/read";
+      if (req.url !== "/challenge" && req.url !== "/records/read" && (!previewRoute || !config.chain.checkPatient || !config.previewAuditPath)) {
         throw new HttpError(404, "not_found");
       }
       res.setHeader("Vary", "Origin");
@@ -190,9 +204,22 @@ export function createGateway(config: {
       }
       if (req.method !== "POST") throw new HttpError(404, "not_found");
       const input = await body(req);
+      if (req.url === "/patient-preview/challenge") {
+        const scope = patientScope(input);
+        const now = nowMs();
+        for (const [id, challenge] of previews) if (challenge.expiresAt <= now) previews.delete(id);
+        if (previews.size >= 512) throw new HttpError(429, "too_many_challenges");
+        const nonce = randomId();
+        const expiresAt = now + challengeTtlMs;
+        const message = ["RME gateway authorization for one patient-owned record preview",
+          `Service: ${config.origin()}`, "Chain ID: 1337", `Controller: ${config.controller}`, `Gateway: ${config.gateway}`,
+          `Patient: ${scope.patient}`, `Record: ${scope.recordId}`, `Nonce: ${nonce}`, `Expires: ${new Date(expiresAt).toISOString()}`].join("\n");
+        previews.set(nonce, { scope, message, expiresAt });
+        return json(res, 201, { nonce, message, expiresAt });
+      }
       if (req.url === "/challenge") {
         const scope = readScope(input);
-        const now = Date.now();
+        const now = nowMs();
         for (const [id, challenge] of challenges) if (challenge.expiresAt <= now) challenges.delete(id);
         if (challenges.size >= 512) throw new HttpError(429, "too_many_challenges");
         const nonce = randomId();
@@ -214,14 +241,51 @@ export function createGateway(config: {
           || typeof signature !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(signature)) {
         throw new HttpError(400, "invalid_proof");
       }
+      if (req.url === "/patient-preview/read") {
+        const challenge = previews.get(nonce as Hex);
+        previews.delete(nonce as Hex);
+        if (!challenge || challenge.expiresAt <= nowMs()) throw new HttpError(401, "invalid_challenge");
+        const { scope, message } = challenge;
+        if (!await verifyMessage({ address: scope.patient, message, signature: signature as Hex }).catch(() => false)) throw new HttpError(401, "invalid_signature");
+        if (challenge.expiresAt <= nowMs()) throw new HttpError(401, "invalid_challenge");
+        const previewId = randomId();
+        let block: { blockNumber: bigint; blockHash: Hex } | undefined;
+        const audit = (outcome: string) => appendFile(config.previewAuditPath!, JSON.stringify({
+          previewId, patient: scope.patient, recordId: scope.recordId, outcome, time: new Date().toISOString(),
+          blockNumber: block?.blockNumber.toString(), blockHash: block?.blockHash,
+        }) + "\n", { mode: 0o600 });
+        let outcome = "failed";
+        try {
+          const initial = await config.chain.checkPatient!(scope);
+          const plaintext = await config.store.open(scope.recordId, initial.record.ciphertextHash);
+          const current = await config.chain.checkPatient!(scope);
+          if (current.record.ciphertextHash !== initial.record.ciphertextHash) throw new RecordIntegrityError("Record commitment changed");
+          if (challenge.expiresAt <= nowMs()) throw new HttpError(401, "invalid_challenge");
+          block = { blockNumber: current.blockNumber, blockHash: current.blockHash };
+          await audit("preview_authorized");
+          const final = await config.chain.checkPatient!(scope);
+          if (final.record.ciphertextHash !== initial.record.ciphertextHash) throw new RecordIntegrityError("Record commitment changed");
+          if (challenge.expiresAt <= nowMs()) throw new HttpError(401, "invalid_challenge");
+          block = { blockNumber: final.blockNumber, blockHash: final.blockHash };
+          await sendRecord(res, plaintext, previewId);
+          outcome = "response_finished";
+        } catch (error) {
+          if (error instanceof ReadDenied) outcome = "denied";
+          if (error instanceof RecordIntegrityError) outcome = "integrity_failed";
+          throw error;
+        } finally {
+          try { await audit(outcome); } catch { console.error("Gateway could not append patient preview outcome", previewId); }
+        }
+        return;
+      }
       const challenge = challenges.get(nonce as Hex);
       challenges.delete(nonce as Hex);
-      if (!challenge || challenge.expiresAt <= Date.now()) throw new HttpError(401, "invalid_challenge");
+      if (!challenge || challenge.expiresAt <= nowMs()) throw new HttpError(401, "invalid_challenge");
       const { scope, message } = challenge;
       if (!await verifyMessage({ address: scope.clinician, message, signature: signature as Hex }).catch(() => false)) {
         throw new HttpError(401, "invalid_signature");
       }
-      if (challenge.expiresAt <= Date.now()) throw new HttpError(401, "invalid_challenge");
+      if (challenge.expiresAt <= nowMs()) throw new HttpError(401, "invalid_challenge");
       // One signing wallet per process. Avoid concurrent nonce allocation.
       if (authorizing) throw new HttpError(503, "gateway_busy");
       authorizing = true;

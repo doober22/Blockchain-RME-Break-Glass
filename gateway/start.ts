@@ -43,6 +43,7 @@ export async function startGateway() {
     chain: await connectGateway({ ...deployment, rpcUrl, account }),
     store: recordStore(join(runtime, "records"), Buffer.from(recordKey, "hex")),
     auditPath: join(runtime, "delivery.jsonl"), gateway: account.address, controller: deployment.controller, origin: () => origin,
+    previewAuditPath: join(runtime, "patient-preview.jsonl"),
     frontendOrigins,
   });
   server.on("error", () => {
