@@ -1,0 +1,61 @@
+{
+  "id": "BG-07-clock",
+  "startedAt": "2026-12-19T10:18:38.308Z",
+  "passed": true,
+  "expected": "HTTP 403 with no RME at gateway clock == expiresAt while the real Besu grant is still active. At the first committed expiry block contract access is denied.",
+  "methodology": "Seeded development wallets and encrypted record, real Besu request and oracle resolution, production HTTP handler. Only the gateway clock is controlled for the equality probe.",
+  "controller": "0x86665c53918cCB1b2876366D0Ef1A8E2773f04B8",
+  "registry": "0x1a9fFf158F3F6833e9D8254dE5933181f3005032",
+  "genesisHash": "0xf65b4c9cff8d571f35801f0b2ff04b78ab49a840323a1b51873af4e3944f4f2c",
+  "chainId": 1337,
+  "recordId": "0xe0844a98de4b46551bc86f7f2c2012f03f4159b8fb16544ebebdc984c5a41b8d",
+  "clinician": "0x5fd07467952ba60D0e90c874e14A89BF696593FB",
+  "requestId": "19",
+  "requestTx": "0x566a4eb485beebc46a17e3e811f2b02d237d9c7c7e0cd11ce10ef83e350e8a96",
+  "resolutionTx": "0x91fe65462a97322d44808db5df45b6ac0fcaf14f0906e321050e9c7992253e20",
+  "resolutionBlock": "3244",
+  "activatedAt": "1797675533",
+  "expiresAt": "1797675567",
+  "attempts": [
+    {
+      "gatewayClock": "1797675567",
+      "block": "3251",
+      "blockTimestamp": "1797675557",
+      "contractAllowed": true,
+      "httpStatus": 403,
+      "error": "read_denied",
+      "payloadDelivered": false,
+      "accessId": null
+    }
+  ],
+  "gatewayBoundary": {
+    "gatewayClock": "1797675567",
+    "block": "3251",
+    "blockTimestamp": "1797675557",
+    "contractAllowed": true,
+    "httpStatus": 403,
+    "error": "read_denied",
+    "payloadDelivered": false,
+    "accessId": null
+  },
+  "contractBoundary": {
+    "block": "3255",
+    "blockHash": "0xe25ee7faaf6376d55dccf8023e22f93a58110efe3159597d22febaca22017fb6",
+    "timestamp": "1797675567",
+    "exactTimestamp": true,
+    "effectiveStatus": 4,
+    "canRead": false
+  },
+  "audit": [
+    {
+      "accessId": "0xd1e6ee4f9f575566cc811a343b7ed67266da680f930e9365b9d4ea668ec13315",
+      "mode": 1,
+      "grantId": "19",
+      "recordId": "0xe0844a98de4b46551bc86f7f2c2012f03f4159b8fb16544ebebdc984c5a41b8d",
+      "clinician": "0x5fd07467952ba60D0e90c874e14A89BF696593FB",
+      "outcome": "denied",
+      "time": "2026-12-19T10:19:18.036Z"
+    }
+  ],
+  "checkedAt": "2026-12-19T10:19:29.298Z"
+}

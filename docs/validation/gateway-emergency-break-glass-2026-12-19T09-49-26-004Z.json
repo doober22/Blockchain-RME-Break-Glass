@@ -1,0 +1,967 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-19T09:49:26.004Z",
+  "checkedAt": "2026-12-19T09:54:52.282Z",
+  "environment": {
+    "controller": "0x86665c53918cCB1b2876366D0Ef1A8E2773f04B8",
+    "registry": "0x1a9fFf158F3F6833e9D8254dE5933181f3005032",
+    "genesisHash": "0xf65b4c9cff8d571f35801f0b2ff04b78ab49a840323a1b51873af4e3944f4f2c",
+    "chainId": 1337,
+    "client": "besu/v26.11.0/linux-x86_64/openjdk-java-25",
+    "node": "v24.24.0",
+    "baseCommit": "f1576dc13dd0be657443592b2ab27e907393d5d7",
+    "testSourceSha256": "a315c8d9ac0fd362ea289ecad02561b10c32f795b10756c7fdc54251f86e3913",
+    "fixtureStartBlock": "2684",
+    "issuerFacility": "0xe9e1dc1b44accb9bc58511a17985c3d238f3dc9595a8e29e4b48fbb4624e8d55",
+    "requesterFacility": "0x0fe837d64af5670dbb92893aecf0974cedf3b00c5348d23c8cf675914175ddc4",
+    "actors": {
+      "patient": "0xc94B77E2e1778bff2365BEFb85aC5CA65405355d",
+      "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+      "otherClinician": "0x05413fcBf25a5f1A3AF5bffbD48618F6092030fc",
+      "gateway": "0x59199E1423075E6a7164F66C786355Ca4E5Cc7C9",
+      "oracle": "0x7Ce1a677e73Ae74cF2E54AA2d67f8c7f3B0bAaA5",
+      "wrongOracle": "0x173F5902eDe04D4532f23cb3AFc30BF223b9C3AC",
+      "auditor": "0xbEEf8F0E3B7BF3164A824e920E45c2930133bc4F"
+    },
+    "records": {
+      "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7": "0xfdfd28988da107b335fd166155d97392264596b135be52443ac4ef029ee8177e",
+      "0x5064b8c97dfa78df5a16e4559c2c8b307068cd0f1362e514a8fba497d1d16c59": "0xcb1cd02b3909edcfe57314b5825d44f1ce6deb523518095eca8c45199fc8892e",
+      "0x5eefdb5f586075583586f3108e046bc1d611ea5fd6a52c3376bf38acbb2e90a1": "0x05fd8ba5b172a35d532b316c11838494e6e149aa79b3d0f9461c4ec714542919"
+    }
+  },
+  "cases": [
+    {
+      "id": "BG-02",
+      "scenario": "pending request",
+      "expected": "403 and no authorization or payload",
+      "actual": {
+        "request": {
+          "requestId": "3",
+          "requestHash": "0x68aa9095519f95e0b783ca74a55398a4e920cab7d87b4a937863ffc11e1f3fdd",
+          "observedAt": "1797673970",
+          "requestTx": {
+            "transactionHash": "0x3184689a595a042ff769e679cfd88d7f4c77478b1c4e6f23ae7e31fd8e445001",
+            "blockNumber": "2703",
+            "blockHash": "0xf8201ac4a9d3a8a6fcd9ba028394847791ce829253415f9e1d065843fb5f9bfd",
+            "status": "success",
+            "gasUsed": "376944"
+          }
+        },
+        "reads": [
+          {
+            "requestId": "3",
+            "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+            "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+            "httpStatus": 403,
+            "accessId": null,
+            "payloadDelivered": false,
+            "bodyHash": "0x66f9cb64a362e9bd4eadbc5b493ccdd6cdbacf723f9fabf05696d71544e58979",
+            "headBefore": "1797673978",
+            "headAfter": "1797673978",
+            "wallTime": 1797673979,
+            "audit": [
+              {
+                "accessId": "0xd336cf45012db241e21704291fd40e472a0f831fb8642edeba0f94f98ebda92e",
+                "mode": 1,
+                "grantId": "3",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "outcome": "denied",
+                "time": "2026-12-19T09:53:00.070Z"
+              }
+            ],
+            "error": "read_denied"
+          }
+        ]
+      },
+      "passed": true
+    },
+    {
+      "id": "BG-10",
+      "scenario": "oracle from another facility",
+      "expected": "resolution reverts and gateway denies",
+      "actual": {
+        "rejectedResolution": {
+          "transactionHash": "0xe86e657499183b8530bd5bc406704d437f33de6a01baf1204e753262fa9648d4",
+          "blockNumber": "2708",
+          "blockHash": "0x0884ba5790b67b07d965366710fcd05a9abeef29ce47533f8a69cda47bcd8cea",
+          "status": "reverted",
+          "gasUsed": "45402"
+        },
+        "reads": [
+          {
+            "requestId": "3",
+            "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+            "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+            "httpStatus": 403,
+            "accessId": null,
+            "payloadDelivered": false,
+            "bodyHash": "0x66f9cb64a362e9bd4eadbc5b493ccdd6cdbacf723f9fabf05696d71544e58979",
+            "headBefore": "1797673982",
+            "headAfter": "1797673982",
+            "wallTime": 1797673983,
+            "audit": [
+              {
+                "accessId": "0x6debcfe473efcc9cbf126f1f6ed22cdf5814720fb5ca453cd34b42322cd971e9",
+                "mode": 1,
+                "grantId": "3",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "outcome": "denied",
+                "time": "2026-12-19T09:53:03.599Z"
+              }
+            ],
+            "error": "read_denied"
+          }
+        ]
+      },
+      "passed": true
+    },
+    {
+      "id": "BG-01",
+      "scenario": "valid cross-facility grant",
+      "expected": "200 and byte-identical payload for each scoped record",
+      "actual": {
+        "request": {
+          "requestId": "3",
+          "requestHash": "0x68aa9095519f95e0b783ca74a55398a4e920cab7d87b4a937863ffc11e1f3fdd",
+          "observedAt": "1797673970",
+          "requestTx": {
+            "transactionHash": "0x3184689a595a042ff769e679cfd88d7f4c77478b1c4e6f23ae7e31fd8e445001",
+            "blockNumber": "2703",
+            "blockHash": "0xf8201ac4a9d3a8a6fcd9ba028394847791ce829253415f9e1d065843fb5f9bfd",
+            "status": "success",
+            "gasUsed": "376944"
+          }
+        },
+        "oracleDecision": {
+          "requestId": "3",
+          "eventKey": "0xf8201ac4a9d3a8a6fcd9ba028394847791ce829253415f9e1d065843fb5f9bfd:0x3184689a595a042ff769e679cfd88d7f4c77478b1c4e6f23ae7e31fd8e445001:0",
+          "facilityId": "0x0fe837d64af5670dbb92893aecf0974cedf3b00c5348d23c8cf675914175ddc4",
+          "encounterId": "0x35ca148e93358c7a4c6f740718c275a5f750962dd7c35024d425a99fd5d51ac1",
+          "outcome": "approved",
+          "attempts": 1,
+          "transactionHash": "0xc423a2b456df79d9e6c6ade6ab2c8b800e99526bd8ea3ad81718f882846c0eed",
+          "attestationHash": "0x5b6f11b03c90e71e25d8cf7b8ea049fbb27bfee478796c5784679980153b5ef6",
+          "time": "2026-12-19T09:53:09.531Z"
+        },
+        "requestState": {
+          "status": 2,
+          "activatedAt": "1797673988",
+          "expiresAt": "1797674288",
+          "attestationHash": "0x5b6f11b03c90e71e25d8cf7b8ea049fbb27bfee478796c5784679980153b5ef6"
+        },
+        "resolutionReceipt": {
+          "transactionHash": "0xc423a2b456df79d9e6c6ade6ab2c8b800e99526bd8ea3ad81718f882846c0eed",
+          "blockNumber": "2712",
+          "blockHash": "0x1d0603752da15b190196a83a80821714e882dd1cdd15aa804416dc9474083690",
+          "status": "success",
+          "gasUsed": "155328"
+        },
+        "reads": [
+          {
+            "requestId": "3",
+            "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+            "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+            "httpStatus": 200,
+            "accessId": "0x3761461f7e00571e94b31ecf86324d0f76d98d0967481923ff1a9f4fb767b6ce",
+            "payloadDelivered": true,
+            "bodyHash": "0xde1aeea8d8a6a1c6354e0643b1e495a1c351cc259c072c34e80fe082892a5873",
+            "headBefore": "1797673990",
+            "headAfter": "1797673992",
+            "wallTime": 1797673990,
+            "audit": [
+              {
+                "accessId": "0x3761461f7e00571e94b31ecf86324d0f76d98d0967481923ff1a9f4fb767b6ce",
+                "mode": 1,
+                "grantId": "3",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "outcome": "authorization_requested",
+                "time": "2026-12-19T09:53:10.974Z"
+              },
+              {
+                "accessId": "0x3761461f7e00571e94b31ecf86324d0f76d98d0967481923ff1a9f4fb767b6ce",
+                "mode": 1,
+                "grantId": "3",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "transaction": "0xba2a1f7428082e55acf1c012a53558f9498359affd4296f73667465b2643d22f",
+                "outcome": "authorized",
+                "time": "2026-12-19T09:53:13.235Z"
+              },
+              {
+                "accessId": "0x3761461f7e00571e94b31ecf86324d0f76d98d0967481923ff1a9f4fb767b6ce",
+                "mode": 1,
+                "grantId": "3",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "transaction": "0xba2a1f7428082e55acf1c012a53558f9498359affd4296f73667465b2643d22f",
+                "outcome": "response_finished",
+                "time": "2026-12-19T09:53:13.302Z"
+              }
+            ]
+          },
+          {
+            "requestId": "3",
+            "recordId": "0x5064b8c97dfa78df5a16e4559c2c8b307068cd0f1362e514a8fba497d1d16c59",
+            "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+            "httpStatus": 200,
+            "accessId": "0xef366975056d5ecf9d8a920418e04ecb5ab89d6288e7ceadcaa497c8eb8d4f4c",
+            "payloadDelivered": true,
+            "bodyHash": "0xd6eceb9ae4684335c4cee869ee9dbaa459b15ee951f5c74e16bd0ad479443638",
+            "headBefore": "1797673994",
+            "headAfter": "1797673996",
+            "wallTime": 1797673994,
+            "audit": [
+              {
+                "accessId": "0xef366975056d5ecf9d8a920418e04ecb5ab89d6288e7ceadcaa497c8eb8d4f4c",
+                "mode": 1,
+                "grantId": "3",
+                "recordId": "0x5064b8c97dfa78df5a16e4559c2c8b307068cd0f1362e514a8fba497d1d16c59",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "outcome": "authorization_requested",
+                "time": "2026-12-19T09:53:14.589Z"
+              },
+              {
+                "accessId": "0xef366975056d5ecf9d8a920418e04ecb5ab89d6288e7ceadcaa497c8eb8d4f4c",
+                "mode": 1,
+                "grantId": "3",
+                "recordId": "0x5064b8c97dfa78df5a16e4559c2c8b307068cd0f1362e514a8fba497d1d16c59",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "transaction": "0xd778318bd81c9a23714013a110a5385f2d5c80aa2399740248cad96797afce6a",
+                "outcome": "authorized",
+                "time": "2026-12-19T09:53:16.849Z"
+              },
+              {
+                "accessId": "0xef366975056d5ecf9d8a920418e04ecb5ab89d6288e7ceadcaa497c8eb8d4f4c",
+                "mode": 1,
+                "grantId": "3",
+                "recordId": "0x5064b8c97dfa78df5a16e4559c2c8b307068cd0f1362e514a8fba497d1d16c59",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "transaction": "0xd778318bd81c9a23714013a110a5385f2d5c80aa2399740248cad96797afce6a",
+                "outcome": "response_finished",
+                "time": "2026-12-19T09:53:16.955Z"
+              }
+            ]
+          }
+        ]
+      },
+      "passed": true
+    },
+    {
+      "id": "BG-04",
+      "scenario": "different clinician with valid own signature",
+      "expected": "403 and no payload",
+      "actual": {
+        "reads": [
+          {
+            "requestId": "3",
+            "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+            "clinician": "0x05413fcBf25a5f1A3AF5bffbD48618F6092030fc",
+            "httpStatus": 403,
+            "accessId": null,
+            "payloadDelivered": false,
+            "bodyHash": "0x66f9cb64a362e9bd4eadbc5b493ccdd6cdbacf723f9fabf05696d71544e58979",
+            "headBefore": "1797673998",
+            "headAfter": "1797673998",
+            "wallTime": 1797673998,
+            "audit": [
+              {
+                "accessId": "0x357ed3cec447cfa4be9f56f567210533bc2a6c2aa209667302c8a3245b2b99af",
+                "mode": 1,
+                "grantId": "3",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x05413fcBf25a5f1A3AF5bffbD48618F6092030fc",
+                "outcome": "denied",
+                "time": "2026-12-19T09:53:18.292Z"
+              }
+            ],
+            "error": "read_denied"
+          }
+        ]
+      },
+      "passed": true
+    },
+    {
+      "id": "BG-05",
+      "scenario": "record outside emergency scope",
+      "expected": "403 and no payload",
+      "actual": {},
+      "passed": false,
+      "error": "Block could not be found."
+    },
+    {
+      "id": "BG-11",
+      "scenario": "replay oracle decision",
+      "expected": "reverted resolution and unchanged activation and expiry",
+      "actual": {
+        "replayReceipt": {
+          "transactionHash": "0xe1971e6e490850ac685425f4df424051598a9ec8955145186f490b1ccc865bf7",
+          "blockNumber": "2719",
+          "blockHash": "0x0b18cf8434a3342145d2269675c90564902e5ff9d5bd2e2ceecc91cfc1cc5be3",
+          "status": "reverted",
+          "gasUsed": "47441"
+        },
+        "expiresAt": "1797674288"
+      },
+      "passed": true
+    },
+    {
+      "id": "BG-16",
+      "scenario": "wrong signer and replayed wallet proof",
+      "expected": "401 for invalid signature and consumed challenge",
+      "actual": {
+        "reads": [
+          {
+            "requestId": "3",
+            "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+            "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+            "httpStatus": 401,
+            "accessId": null,
+            "payloadDelivered": false,
+            "bodyHash": "0x11eb3d41f9316d9146d3650fb4198c42c9ff66a0f992331975710b84146e79ca",
+            "headBefore": "1797674005",
+            "headAfter": "1797674005",
+            "wallTime": 1797674007,
+            "audit": [],
+            "error": "invalid_signature"
+          },
+          {
+            "requestId": "3",
+            "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+            "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+            "httpStatus": 200,
+            "accessId": "0x26384f68926d585d4c2c30710778e6b47947c672d521f0e1efef0cfef882ada4",
+            "payloadDelivered": true,
+            "bodyHash": "0xde1aeea8d8a6a1c6354e0643b1e495a1c351cc259c072c34e80fe082892a5873",
+            "headBefore": "1797674007",
+            "headAfter": "1797674009",
+            "wallTime": 1797674008,
+            "audit": [
+              {
+                "accessId": "0x26384f68926d585d4c2c30710778e6b47947c672d521f0e1efef0cfef882ada4",
+                "mode": 1,
+                "grantId": "3",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "outcome": "authorization_requested",
+                "time": "2026-12-19T09:53:28.966Z"
+              },
+              {
+                "accessId": "0x26384f68926d585d4c2c30710778e6b47947c672d521f0e1efef0cfef882ada4",
+                "mode": 1,
+                "grantId": "3",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "transaction": "0xe9bd8bd5ffd4b5eb6e59e38e0a93d1cbb6c7a5f3b210428c97d62cd1de35bab7",
+                "outcome": "authorized",
+                "time": "2026-12-19T09:53:31.227Z"
+              },
+              {
+                "accessId": "0x26384f68926d585d4c2c30710778e6b47947c672d521f0e1efef0cfef882ada4",
+                "mode": 1,
+                "grantId": "3",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "transaction": "0xe9bd8bd5ffd4b5eb6e59e38e0a93d1cbb6c7a5f3b210428c97d62cd1de35bab7",
+                "outcome": "response_finished",
+                "time": "2026-12-19T09:53:31.285Z"
+              }
+            ]
+          },
+          {
+            "requestId": "3",
+            "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+            "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+            "httpStatus": 401,
+            "accessId": null,
+            "payloadDelivered": false,
+            "bodyHash": "0x387c7b1ca86b0ebe04ad8961ad03a9b5753ea7340ee0544ef2151484da887c2b",
+            "headBefore": "1797674009",
+            "headAfter": "1797674009",
+            "wallTime": 1797674011,
+            "audit": [],
+            "error": "invalid_challenge"
+          }
+        ]
+      },
+      "passed": true
+    },
+    {
+      "id": "BG-09",
+      "scenario": "patient closes grant",
+      "expected": "403 after successful closure",
+      "actual": {
+        "closureReceipt": {
+          "transactionHash": "0xc14a766b036453615ffc645ac55771ed080e5d2d1e6d2c9078503595da24a5aa",
+          "blockNumber": "2723",
+          "blockHash": "0x0d56b5bf43cc36e515d2a2eee9d8ccbb151b5b0ffd2e0a5fcb83307532408279",
+          "status": "success",
+          "gasUsed": "31550"
+        },
+        "reads": [
+          {
+            "requestId": "3",
+            "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+            "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+            "httpStatus": 403,
+            "accessId": null,
+            "payloadDelivered": false,
+            "bodyHash": "0x66f9cb64a362e9bd4eadbc5b493ccdd6cdbacf723f9fabf05696d71544e58979",
+            "headBefore": "1797674013",
+            "headAfter": "1797674013",
+            "wallTime": 1797674014,
+            "audit": [
+              {
+                "accessId": "0x9dfc32ddbb0a4e5c9c0c11f3e520124c0395a56e030ed9d91fe20d47a756c1da",
+                "mode": 1,
+                "grantId": "3",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "outcome": "denied",
+                "time": "2026-12-19T09:53:34.418Z"
+              }
+            ],
+            "error": "read_denied"
+          }
+        ]
+      },
+      "passed": true
+    },
+    {
+      "id": "BG-03",
+      "scenario": "negative clinical assessment",
+      "expected": "rejected resolution and HTTP 403",
+      "actual": {
+        "request": {
+          "requestId": "4",
+          "requestHash": "0xb32086c559f64ce026ec8452609df477b8bcb76de570dc5306dad33fb1f2e81c",
+          "observedAt": "1797674015",
+          "requestTx": {
+            "transactionHash": "0xd8e3d1b3bd8d17158a83263e0fc6ddebdb0731c69cc5bc87a8bd325a91b4d247",
+            "blockNumber": "2725",
+            "blockHash": "0xda94d2bc6d8f111c703720c0dfae8d346a3701a20dafaca380c1fdcb121588b2",
+            "status": "success",
+            "gasUsed": "376944"
+          }
+        },
+        "oracleDecision": {
+          "requestId": "4",
+          "eventKey": "0xda94d2bc6d8f111c703720c0dfae8d346a3701a20dafaca380c1fdcb121588b2:0xd8e3d1b3bd8d17158a83263e0fc6ddebdb0731c69cc5bc87a8bd325a91b4d247:0",
+          "facilityId": "0x0fe837d64af5670dbb92893aecf0974cedf3b00c5348d23c8cf675914175ddc4",
+          "encounterId": "0x6839adbc2935ee2fe7b73ca536b5bcba0f323bac0facfc6070146c1ea6a66768",
+          "outcome": "rejected",
+          "attempts": 1,
+          "transactionHash": "0xba976691085ea9136440ac9addf0d4295d5f53fc83b9fa7a0d6632b4af64d038",
+          "attestationHash": "0xf7d4634805b8eda0e4dc6f757c06ce048f93d29136e657af393feda781509b4a",
+          "time": "2026-12-19T09:53:38.569Z"
+        },
+        "requestState": {
+          "status": 1,
+          "activatedAt": "0",
+          "expiresAt": "0",
+          "attestationHash": "0xf7d4634805b8eda0e4dc6f757c06ce048f93d29136e657af393feda781509b4a"
+        },
+        "resolutionReceipt": {
+          "transactionHash": "0xba976691085ea9136440ac9addf0d4295d5f53fc83b9fa7a0d6632b4af64d038",
+          "blockNumber": "2726",
+          "blockHash": "0xd8fa50e8b553821e2aa3fc274a622f3c8c1e70b577c898bca41f47333f47cc45",
+          "status": "success",
+          "gasUsed": "97590"
+        },
+        "reads": [
+          {
+            "requestId": "4",
+            "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+            "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+            "httpStatus": 403,
+            "accessId": null,
+            "payloadDelivered": false,
+            "bodyHash": "0x66f9cb64a362e9bd4eadbc5b493ccdd6cdbacf723f9fabf05696d71544e58979",
+            "headBefore": "1797674019",
+            "headAfter": "1797674019",
+            "wallTime": 1797674019,
+            "audit": [
+              {
+                "accessId": "0x093f7b0929a18edb58fa922be81325597dd3f016634bade3216a02430da33b30",
+                "mode": 1,
+                "grantId": "4",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "outcome": "denied",
+                "time": "2026-12-19T09:53:40.132Z"
+              }
+            ],
+            "error": "read_denied"
+          }
+        ]
+      },
+      "passed": true
+    },
+    {
+      "id": "BG-13",
+      "scenario": "tampered ciphertext",
+      "expected": "502 after committed authorization, no delivered record",
+      "actual": {
+        "request": {
+          "requestId": "5",
+          "requestHash": "0x4f48b34745443645037863eb99baa9df10f27e06df79950a407640991bba4ac8",
+          "observedAt": "1797674021",
+          "requestTx": {
+            "transactionHash": "0xb29b401b3b24e3a1cc544e731dc89f37caf7c30b440b16d162156c4c99d4fcf1",
+            "blockNumber": "2728",
+            "blockHash": "0x30aeb519c840540b700496f130581a241840def4d285236a4026b2b77914a97f",
+            "status": "success",
+            "gasUsed": "376944"
+          }
+        },
+        "oracleDecision": {
+          "requestId": "5",
+          "eventKey": "0x30aeb519c840540b700496f130581a241840def4d285236a4026b2b77914a97f:0xb29b401b3b24e3a1cc544e731dc89f37caf7c30b440b16d162156c4c99d4fcf1:0",
+          "facilityId": "0x0fe837d64af5670dbb92893aecf0974cedf3b00c5348d23c8cf675914175ddc4",
+          "encounterId": "0xadc904e0867a0b43786e4160d27b54b7413861ca0799c76b70ea028b5bb4a7e7",
+          "outcome": "approved",
+          "attempts": 1,
+          "transactionHash": "0x634db909e36905bfc5e7685dcb7c8aa0ee99641db3fe227bef762aa3251d4a5f",
+          "attestationHash": "0x947e8f13d42387170ddf0bb02a1dfff14fc1a79c5f5a213d05fb3e408558cb64",
+          "time": "2026-12-19T09:53:43.731Z"
+        },
+        "requestState": {
+          "status": 2,
+          "activatedAt": "1797674023",
+          "expiresAt": "1797674323",
+          "attestationHash": "0x947e8f13d42387170ddf0bb02a1dfff14fc1a79c5f5a213d05fb3e408558cb64"
+        },
+        "resolutionReceipt": {
+          "transactionHash": "0x634db909e36905bfc5e7685dcb7c8aa0ee99641db3fe227bef762aa3251d4a5f",
+          "blockNumber": "2729",
+          "blockHash": "0x8398cf37e0895fe7de96d7a4a9080b5b6b898d471fa700e3c660d63d8c667a38",
+          "status": "success",
+          "gasUsed": "155328"
+        },
+        "reads": [
+          {
+            "requestId": "5",
+            "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+            "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+            "httpStatus": 502,
+            "accessId": null,
+            "payloadDelivered": false,
+            "bodyHash": "0x7772f82a4b3a1f639e990157b2d5af021b2c48138c3e6a4deb3e3d82877f93c1",
+            "headBefore": "1797674025",
+            "headAfter": "1797674027",
+            "wallTime": 1797674025,
+            "audit": [
+              {
+                "accessId": "0xa4b5f5c54651affb1b12c9ac9aaf4b324071411e93bc12ed14e3b8ac2fff2441",
+                "mode": 1,
+                "grantId": "5",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "outcome": "authorization_requested",
+                "time": "2026-12-19T09:53:45.529Z"
+              },
+              {
+                "accessId": "0xa4b5f5c54651affb1b12c9ac9aaf4b324071411e93bc12ed14e3b8ac2fff2441",
+                "mode": 1,
+                "grantId": "5",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "transaction": "0x5a2be55d53017f85833ffdbc3be17488b0726052c6d2e670f3cf0e22ca2c5bda",
+                "outcome": "authorized",
+                "time": "2026-12-19T09:53:47.695Z"
+              },
+              {
+                "accessId": "0xa4b5f5c54651affb1b12c9ac9aaf4b324071411e93bc12ed14e3b8ac2fff2441",
+                "mode": 1,
+                "grantId": "5",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "transaction": "0x5a2be55d53017f85833ffdbc3be17488b0726052c6d2e670f3cf0e22ca2c5bda",
+                "outcome": "integrity_failed",
+                "time": "2026-12-19T09:53:47.708Z"
+              }
+            ],
+            "error": "record_integrity_failed"
+          }
+        ]
+      },
+      "passed": true
+    },
+    {
+      "id": "BG-15",
+      "scenario": "auditor suspects misuse",
+      "expected": "review closes grant and subsequent read returns 403",
+      "actual": {
+        "reviewReceipt": {
+          "transactionHash": "0x6f574183c080afbbad3c401ce0be37ff185e16e286d16fec59b713d32fea3509",
+          "blockNumber": "2732",
+          "blockHash": "0xdc0a4932916f33eb6349b58e8e554a7f7d8a0e35d278c2d7f1afd00f4c6e61b6",
+          "status": "success",
+          "gasUsed": "119690"
+        },
+        "reads": [
+          {
+            "requestId": "5",
+            "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+            "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+            "httpStatus": 403,
+            "accessId": null,
+            "payloadDelivered": false,
+            "bodyHash": "0x66f9cb64a362e9bd4eadbc5b493ccdd6cdbacf723f9fabf05696d71544e58979",
+            "headBefore": "1797674033",
+            "headAfter": "1797674033",
+            "wallTime": 1797674035,
+            "audit": [
+              {
+                "accessId": "0x527d43b43bf1039fc9c9ad3bd5dfb26e3482636d8b3ca4c7ca92f4b930b81ec5",
+                "mode": 1,
+                "grantId": "5",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "outcome": "denied",
+                "time": "2026-12-19T09:53:55.378Z"
+              }
+            ],
+            "error": "read_denied"
+          }
+        ]
+      },
+      "passed": true
+    },
+    {
+      "id": "BG-12",
+      "scenario": "persistent facility API timeout",
+      "expected": "three timed-out attempts, no grant and HTTP 403",
+      "actual": {
+        "request": {
+          "requestId": "6",
+          "requestHash": "0x5aa1e15c05e9168725f269b43815ee8437eded7105b94a144834994d4e18414f",
+          "observedAt": "1797674035",
+          "requestTx": {
+            "transactionHash": "0xf29af401dee2ce9d97c0fdb10f01e7e1afd9e4f53b0ef8b7e2dcfd666ce0b226",
+            "blockNumber": "2734",
+            "blockHash": "0xac132057125d5e3b85c0228575449dfcb6d3b9e7b0591ef1bae7196eaac15043",
+            "status": "success",
+            "gasUsed": "376944"
+          }
+        },
+        "oracleDecision": {
+          "requestId": "6",
+          "eventKey": "0xac132057125d5e3b85c0228575449dfcb6d3b9e7b0591ef1bae7196eaac15043:0xf29af401dee2ce9d97c0fdb10f01e7e1afd9e4f53b0ef8b7e2dcfd666ce0b226:0",
+          "facilityId": "0x0fe837d64af5670dbb92893aecf0974cedf3b00c5348d23c8cf675914175ddc4",
+          "encounterId": "0xe05d5a3c425669708a57b716f617e5688fd2c42e7422b3c841d9a7c0035f3eb7",
+          "outcome": "abstained",
+          "attempts": 3,
+          "reason": "api_unreachable",
+          "time": "2026-12-19T09:54:09.957Z"
+        },
+        "requestState": {
+          "status": 0,
+          "activatedAt": "0",
+          "expiresAt": "0",
+          "attestationHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "reads": [
+          {
+            "requestId": "6",
+            "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+            "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+            "httpStatus": 403,
+            "accessId": null,
+            "payloadDelivered": false,
+            "bodyHash": "0x66f9cb64a362e9bd4eadbc5b493ccdd6cdbacf723f9fabf05696d71544e58979",
+            "headBefore": "1797674051",
+            "headAfter": "1797674051",
+            "wallTime": 1797674051,
+            "audit": [
+              {
+                "accessId": "0x8f3fa03bd70b47b3fb13873e4784349772bd96e412b33852704e5783a09c0eb6",
+                "mode": 1,
+                "grantId": "6",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "outcome": "denied",
+                "time": "2026-12-19T09:54:11.882Z"
+              }
+            ],
+            "error": "read_denied"
+          }
+        ]
+      },
+      "passed": true
+    },
+    {
+      "id": "BG-17",
+      "scenario": "oracle mismatch assessment",
+      "expected": "oracle abstains, no active grant, HTTP 403",
+      "actual": {
+        "request": {
+          "requestId": "7",
+          "requestHash": "0x6bdda776e00fd172fe798f07083d2f8588e7b2920fd43589efb6041ddb42cb6b",
+          "observedAt": "1797674053",
+          "requestTx": {
+            "transactionHash": "0x36fc6e6e49e601332d24231f942fcf12acd70ef98cf2b85170f7d17ee185961c",
+            "blockNumber": "2743",
+            "blockHash": "0x58c71794f889f7d88ab9ad590a6aecdd3d902d778936a794e5950bc418229705",
+            "status": "success",
+            "gasUsed": "376944"
+          }
+        },
+        "oracleDecision": {
+          "requestId": "7",
+          "eventKey": "0x58c71794f889f7d88ab9ad590a6aecdd3d902d778936a794e5950bc418229705:0x36fc6e6e49e601332d24231f942fcf12acd70ef98cf2b85170f7d17ee185961c:0",
+          "facilityId": "0x0fe837d64af5670dbb92893aecf0974cedf3b00c5348d23c8cf675914175ddc4",
+          "encounterId": "0xda76c003bda391f77d12cabc40a46e1cacac2622c4bc3e716532af76c9eb1a40",
+          "outcome": "abstained",
+          "attempts": 1,
+          "reason": "evidence_mismatch",
+          "time": "2026-12-19T09:54:14.214Z"
+        },
+        "requestState": {
+          "status": 0,
+          "activatedAt": "0",
+          "expiresAt": "0",
+          "attestationHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "reads": [
+          {
+            "requestId": "7",
+            "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+            "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+            "httpStatus": 403,
+            "accessId": null,
+            "payloadDelivered": false,
+            "bodyHash": "0x66f9cb64a362e9bd4eadbc5b493ccdd6cdbacf723f9fabf05696d71544e58979",
+            "headBefore": "1797674055",
+            "headAfter": "1797674055",
+            "wallTime": 1797674055,
+            "audit": [
+              {
+                "accessId": "0xe4e77c25d55b7742fbdc41b559dabc22d1f97d05c1d32a0624384b8893695275",
+                "mode": 1,
+                "grantId": "7",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "outcome": "denied",
+                "time": "2026-12-19T09:54:15.487Z"
+              }
+            ],
+            "error": "read_denied"
+          }
+        ]
+      },
+      "passed": true
+    },
+    {
+      "id": "BG-18",
+      "scenario": "oracle stale assessment",
+      "expected": "oracle abstains, no active grant, HTTP 403",
+      "actual": {
+        "request": {
+          "requestId": "8",
+          "requestHash": "0x01cbfa51f5b98b0042b8cd630edfd10ebc710dbd931a49c2d133fe932bd6d765",
+          "observedAt": "1797674057",
+          "requestTx": {
+            "transactionHash": "0xc7eaf78682143eabe62687a1455f15aec54dac085627b7f842541e5ae15bdc50",
+            "blockNumber": "2745",
+            "blockHash": "0x84b57469fb0869d3bfc2f93e1d0955a82191acc84df8a757e070ffda54f63126",
+            "status": "success",
+            "gasUsed": "376932"
+          }
+        },
+        "oracleDecision": {
+          "requestId": "8",
+          "eventKey": "0x84b57469fb0869d3bfc2f93e1d0955a82191acc84df8a757e070ffda54f63126:0xc7eaf78682143eabe62687a1455f15aec54dac085627b7f842541e5ae15bdc50:0",
+          "facilityId": "0x0fe837d64af5670dbb92893aecf0974cedf3b00c5348d23c8cf675914175ddc4",
+          "encounterId": "0xdc2bb2ed5c2bb5551fda7d4fbda3a1c28185b418156987a0906225e5bc5821d1",
+          "outcome": "abstained",
+          "attempts": 1,
+          "reason": "expired_observation",
+          "time": "2026-12-19T09:54:17.868Z"
+        },
+        "requestState": {
+          "status": 0,
+          "activatedAt": "0",
+          "expiresAt": "0",
+          "attestationHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "reads": [
+          {
+            "requestId": "8",
+            "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+            "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+            "httpStatus": 403,
+            "accessId": null,
+            "payloadDelivered": false,
+            "bodyHash": "0x66f9cb64a362e9bd4eadbc5b493ccdd6cdbacf723f9fabf05696d71544e58979",
+            "headBefore": "1797674059",
+            "headAfter": "1797674059",
+            "wallTime": 1797674059,
+            "audit": [
+              {
+                "accessId": "0xa337d40486c160a8cafc772b3b3df7758e19fc7db6b13b46e1173eda41d971c9",
+                "mode": 1,
+                "grantId": "8",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "outcome": "denied",
+                "time": "2026-12-19T09:54:19.260Z"
+              }
+            ],
+            "error": "read_denied"
+          }
+        ]
+      },
+      "passed": true
+    },
+    {
+      "id": "BG-06",
+      "scenario": "read shortly before expiry",
+      "expected": "200 with confirmed authorization and delivery before expiry",
+      "actual": {
+        "request": {
+          "requestId": "9",
+          "requestHash": "0xd6d1fffb4744a1456b5c74c7e8be88bb961250d3632d5134116afc7c50b559f0",
+          "observedAt": "1797674062",
+          "requestTx": {
+            "transactionHash": "0x3bb9bac0676c3904a7c8570ba1c97bc35b34e6dc0db6ff156800a43aec9caf21",
+            "blockNumber": "2747",
+            "blockHash": "0xe5f008f47e4351fbef61d1ee800246743c009156f9aa67bcae6c9245a3ab60cd",
+            "status": "success",
+            "gasUsed": "376932"
+          }
+        },
+        "oracleDecision": {
+          "requestId": "9",
+          "eventKey": "0xe5f008f47e4351fbef61d1ee800246743c009156f9aa67bcae6c9245a3ab60cd:0x3bb9bac0676c3904a7c8570ba1c97bc35b34e6dc0db6ff156800a43aec9caf21:0",
+          "facilityId": "0x0fe837d64af5670dbb92893aecf0974cedf3b00c5348d23c8cf675914175ddc4",
+          "encounterId": "0xe6df86281e5ca6148aaaf3cb0e1a6801f166583eb6067650f13da66ecda3e7c8",
+          "outcome": "approved",
+          "attempts": 1,
+          "transactionHash": "0x31d84d6a13c790305c7cd5dbf19f489ed40b81e39cb9d5a2df25dafdac04a460",
+          "attestationHash": "0x015b678f7b775d3b3e8f7950e4567ba6be984208604e3d6a004cdb0b22e1cb2b",
+          "time": "2026-12-19T09:54:26.267Z"
+        },
+        "requestState": {
+          "status": 2,
+          "activatedAt": "1797674064",
+          "expiresAt": "1797674088",
+          "attestationHash": "0x015b678f7b775d3b3e8f7950e4567ba6be984208604e3d6a004cdb0b22e1cb2b"
+        },
+        "resolutionReceipt": {
+          "transactionHash": "0x31d84d6a13c790305c7cd5dbf19f489ed40b81e39cb9d5a2df25dafdac04a460",
+          "blockNumber": "2748",
+          "blockHash": "0x3738e0a71da6c4fcdd8002f038b3c6148b8d063296ce6d8d53ea212234dac13c",
+          "status": "success",
+          "gasUsed": "155328"
+        },
+        "reads": [
+          {
+            "requestId": "9",
+            "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+            "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+            "httpStatus": 503,
+            "accessId": null,
+            "payloadDelivered": false,
+            "bodyHash": "0xba6b69ccb6fd1f812cf68bf8599923dd4dbcd35b999d46f765569f87cc640782",
+            "headBefore": "1797674080",
+            "headAfter": "1797674084",
+            "wallTime": 1797674082,
+            "audit": [
+              {
+                "accessId": "0x1fd1d6f4b2757aef73a0cddeb1bfb6748d0b705ffc183678f10ef082561a5c5c",
+                "mode": 1,
+                "grantId": "9",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "outcome": "authorization_requested",
+                "time": "2026-12-19T09:54:42.449Z"
+              },
+              {
+                "accessId": "0x1fd1d6f4b2757aef73a0cddeb1bfb6748d0b705ffc183678f10ef082561a5c5c",
+                "mode": 1,
+                "grantId": "9",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "transaction": "0x4c3c86e8d183a13dc92675cdb29c981dca961d22c91f6b032b3a95a424f76ea8",
+                "outcome": "authorized",
+                "time": "2026-12-19T09:54:46.574Z"
+              },
+              {
+                "accessId": "0x1fd1d6f4b2757aef73a0cddeb1bfb6748d0b705ffc183678f10ef082561a5c5c",
+                "mode": 1,
+                "grantId": "9",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "transaction": "0x4c3c86e8d183a13dc92675cdb29c981dca961d22c91f6b032b3a95a424f76ea8",
+                "outcome": "failed",
+                "time": "2026-12-19T09:54:48.163Z"
+              }
+            ],
+            "error": "record_unavailable"
+          }
+        ]
+      },
+      "passed": false,
+      "error": "Expected values to be strictly equal:"
+    },
+    {
+      "id": "BG-07",
+      "scenario": "read at exact expiry",
+      "expected": "403 at the first block with timestamp equal to expiresAt",
+      "actual": {},
+      "passed": false,
+      "error": "Block could not be found."
+    },
+    {
+      "id": "BG-08",
+      "scenario": "read after expiry",
+      "expected": "403 after the expiry timestamp",
+      "actual": {
+        "reads": [
+          {
+            "requestId": "9",
+            "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+            "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+            "httpStatus": 403,
+            "accessId": null,
+            "payloadDelivered": false,
+            "bodyHash": "0x66f9cb64a362e9bd4eadbc5b493ccdd6cdbacf723f9fabf05696d71544e58979",
+            "headBefore": "1797674090",
+            "headAfter": "1797674090",
+            "wallTime": 1797674091,
+            "audit": [
+              {
+                "accessId": "0x3f3e86431a0fe3e744755ef3cd38c756e81e5f2fd4ee025834440efd371b2b3b",
+                "mode": 1,
+                "grantId": "9",
+                "recordId": "0x11008e0c048147b32bfcbe328c515fcbaa4f3da537e8cae8b4ae88490070f5b7",
+                "clinician": "0x2b5f775f2887776825b8C90F17375a0c471d0522",
+                "outcome": "denied",
+                "time": "2026-12-19T09:54:51.937Z"
+              }
+            ],
+            "error": "read_denied"
+          }
+        ]
+      },
+      "passed": true
+    },
+    {
+      "id": "BG-14",
+      "scenario": "audit reconciliation",
+      "expected": "every committed authorization matches one real receipt and a terminal HTTP outcome",
+      "actual": {},
+      "passed": false,
+      "error": "Expected values to be strictly deep-equal:"
+    }
+  ],
+  "summary": {
+    "passed": 14,
+    "failed": 4,
+    "completed": true,
+    "passedAll": false
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-19T09:57:52.069Z",
+  "checkedAt": "2026-12-19T10:02:31.399Z",
+  "environment": {
+    "controller": "0x86665c53918cCB1b2876366D0Ef1A8E2773f04B8",
+    "registry": "0x1a9fFf158F3F6833e9D8254dE5933181f3005032",
+    "genesisHash": "0xf65b4c9cff8d571f35801f0b2ff04b78ab49a840323a1b51873af4e3944f4f2c",
+    "chainId": 1337,
+    "client": "besu/v26.11.0/linux-x86_64/openjdk-java-25",
+    "node": "v24.24.0",
+    "baseCommit": "f1576dc13dd0be657443592b2ab27e907393d5d7",
+    "testSourceSha256": "e6e2884a6a1b15561d0739f44fd6c3dbc2df3b1fe6cc1029494bf0b4b31e3f9c",
+    "fixtureStartBlock": "2865",
+    "issuerFacility": "0x97c7b00e04f2541d27bdbec5c60d97edd371ba53eff94f74c85de96e202e9878",
+    "requesterFacility": "0x5ce59be4bdef1f8acbbb36649496311f75411bbe8a6c15f659f7937259b0fa0f",
+    "retryPolicy": "Retry a policy read at most twice with a new signed challenge after transient HTTP 503. Preserve all HTTP attempts and require every unavailable response to release no payload. Never retry 401, 403, or 502 as success.",
+    "actors": {
+      "patient": "0x81210b41aa1Cc0eA60AC91Cbd48e6Ec051256420",
+      "clinician": "0x587EE38b8CFfa1697A4cb35717fC185602383818",
+      "otherClinician": "0xD83AE4482EE34692730572a2834Bb42BCb19138d",
+      "gateway": "0xDdfFb15b7FE46757F0944E8320FAcF126bfdc869",
+      "oracle": "0xbCe751E06A52509bae9A6C532B5dCc87917B7ab9",
+      "wrongOracle": "0xA07bffb16FE0fDc8f105537f487eb010E15559DD",
+      "auditor": "0x9E6c934f14c44D0c03C71dBC50180ECCC29e758f"
+    },
+    "records": {
+      "0x0ca51cd7c6dcfe37809c43f36e43ab5ed472a41ccabd785f3805f504f07778d9": "0x5244d0729a4805561dd339cae4fe5c45d16dd93a19cc9c1cfa325147bc6ed927",
+      "0x1a072ec60a87bb246e66bab693d03830ccf850d39fe569d7d829ba8973bf8a9a": "0x618bf315063b0df12607a740d86132c7b4a9225ce59541de25bc7909d30cf3dc",
+      "0x1ff8f3f26de5ecbbdafac8e2d0c4958be75c5a93300e04c16c3098c8678e48ea": "0xb7ecc52a0057a280b0d23ae80ff5a0c266596fe23de8b73fc2e4d0337273fd39"
+    }
+  },
+  "cases": [],
+  "summary": {
+    "passed": 0,
+    "failed": 0,
+    "completed": false,
+    "passedAll": false
+  }
+}

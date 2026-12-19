@@ -1,0 +1,8 @@
+{
+  "id": "BG-07-clock",
+  "startedAt": "2026-12-19T10:22:57.146Z",
+  "passed": false,
+  "expected": "HTTP 403 with no RME at gateway clock == expiresAt while the real Besu grant is still active. At the first committed expiry block contract access is denied.",
+  "methodology": "Seeded development wallets and encrypted record, real Besu request and oracle resolution, production HTTP handler. Only the gateway clock is controlled for the equality probe.",
+  "checkedAt": "2026-12-19T10:23:35.748Z"
+}

@@ -347,7 +347,18 @@ export function createOracleWorker(config: {
     await mkdir(dirname(config.checkpointPath), { recursive: true, mode: 0o700 });
     const tempPath = `${config.checkpointPath}.tmp`;
     await writeFile(tempPath, JSON.stringify(checkpoint, null, 2) + "\n", { mode: 0o600 });
-    await rename(tempPath, config.checkpointPath);
+    // Windows can briefly lock the destination during an atomic replacement.
+    // Keep the previous checkpoint intact and retry the same rename.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await rename(tempPath, config.checkpointPath);
+        return;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (process.platform !== "win32" || !["EPERM", "EBUSY", "EACCES"].includes(code ?? "") || attempt >= 3) throw error;
+        await delay(100 * 2 ** attempt);
+      }
+    }
   }
 
   async function appendAudit(entry: OracleDecisionRecord): Promise<void> {
