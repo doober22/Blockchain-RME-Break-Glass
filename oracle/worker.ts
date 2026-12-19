@@ -533,33 +533,35 @@ export function createOracleWorker(config: {
         return { fromBlock, toBlock, decisions: [] };
       }
 
-      const logs = await config.chain.reader.getLogs({
-        address: config.chain.controllerAddress,
-        event: oracleControllerAbi[4],
-        fromBlock,
-        toBlock,
-        strict: true,
-      });
-
       const decisions: OracleDecisionRecord[] = [];
-      for (const log of logs) {
-        if (log.blockNumber === null || log.blockHash === null || log.transactionHash === null || log.logIndex === null) {
-          continue;
+      const batchSize = 100n;
+      for (let start = fromBlock; start <= toBlock; start += batchSize) {
+        const batchEnd = start + batchSize - 1n;
+        const end = batchEnd < toBlock ? batchEnd : toBlock;
+        const logs = await config.chain.reader.getLogs({
+          address: config.chain.controllerAddress,
+          event: oracleControllerAbi[4],
+          fromBlock: start,
+          toBlock: end,
+          strict: true,
+        });
+        for (const log of logs) {
+          if (log.blockNumber === null || log.blockHash === null || log.transactionHash === null || log.logIndex === null) {
+            continue;
+          }
+          const block = await config.chain.reader.getBlock({ blockNumber: log.blockNumber });
+          if (block.hash !== log.blockHash) {
+            throw new Error("Committed block hash mismatch while scanning EmergencyRequested logs");
+          }
+          if (log.args.facilityId.toLowerCase() !== config.chain.facilityId) {
+            continue;
+          }
+          const eventKey = `${log.blockHash}:${log.transactionHash}:${log.logIndex}`;
+          decisions.push(await handleRequest(checkpoint, log.args.requestId, eventKey));
         }
-        const block = await config.chain.reader.getBlock({ blockNumber: log.blockNumber });
-        if (block.hash !== log.blockHash) {
-          throw new Error("Committed block hash mismatch while scanning EmergencyRequested logs");
-        }
-        if (log.args.facilityId.toLowerCase() !== config.chain.facilityId) {
-          continue;
-        }
-        const eventKey = `${log.blockHash}:${log.transactionHash}:${log.logIndex}`;
-        const decision = await handleRequest(checkpoint, log.args.requestId, eventKey);
-        decisions.push(decision);
+        checkpoint.lastProcessedBlock = end.toString();
+        await saveCheckpoint(checkpoint);
       }
-
-      checkpoint.lastProcessedBlock = toBlock.toString();
-      await saveCheckpoint(checkpoint);
       return { fromBlock, toBlock, decisions };
     },
   };

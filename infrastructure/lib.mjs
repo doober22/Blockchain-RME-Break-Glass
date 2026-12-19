@@ -43,7 +43,7 @@ export function settings(env) {
   for (const origin of origins) {
     let url;
     try { url = new URL(origin); } catch { throw new Error('CORS requires explicit origins.'); }
-    if (!['http:', 'https:', 'chrome-extension:'].includes(url.protocol) || !url.hostname ||
+    if (!['http:', 'https:', 'chrome-extension:', 'moz-extension:'].includes(url.protocol) || !url.hostname ||
         origin.includes('*') || url.username || url.password || url.search || url.hash ||
         !['', '/'].includes(url.pathname)) throw new Error('CORS requires explicit origins without credentials, paths, or wildcards.');
   }
