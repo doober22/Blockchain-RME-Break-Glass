@@ -34,9 +34,14 @@ export async function mountWalletPage(config: {
     const message = error instanceof Error ? error.message : "";
     if (/Expected Besu chain ID/.test(message)) return "Jaringan wallet tidak sesuai. Pilih Besu Lokal (1337), lalu hubungkan kembali.";
     if (/wallet_disconnected/.test(message)) return "Wallet terputus. Hubungkan kembali untuk membuka ruang kerja pribadi.";
-    if (/bytecode|artifact|registry reference|deployment|genesis/i.test(message)) return "Identitas kontrak tidak sesuai deployment. Periksa build, manifest, dan jaringan Besu.";
     if (/Wallet changed/.test(message)) return "Wallet berubah saat verifikasi. Hubungkan kembali akun yang ingin digunakan.";
-    if (/HTTP|RPC|fetch|unavailable/i.test(message)) return "Koneksi Besu belum tersedia. Periksa jaringan lokal, lalu hubungkan kembali.";
+    if (/bytecode|compiled artifact|registry reference|genesis hash|deployment receipt does not match|deployment transaction does not match/i.test(message)
+      && !/HTTP request failed|failed to fetch|networkerror|timed? ?out/i.test(message)) {
+      return "Identitas kontrak tidak sesuai deployment. Periksa build, manifest, dan jaringan Besu.";
+    }
+    if (/HTTP|RPC|fetch|unavailable|networkerror|timeout|timed out|took too long/i.test(message)) {
+      return "Koneksi Besu belum tersedia. Periksa jaringan lokal, lalu hubungkan kembali.";
+    }
     return message || "Verifikasi gagal. Periksa koneksi wallet dan Besu.";
   };
   const showBlocked = (reason: string) => {

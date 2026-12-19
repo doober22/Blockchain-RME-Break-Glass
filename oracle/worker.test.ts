@@ -345,6 +345,7 @@ function createSimulatedBesuChain(config: {
         const [filter] = params as [{ fromBlock?: string; toBlock?: string; address?: Address }];
         const from = filter.fromBlock ? BigInt(filter.fromBlock) : 0n;
         const to = !filter.toBlock || filter.toBlock === "latest" ? blockNumber : BigInt(filter.toBlock);
+        if (to - from >= 500n) throw new Error("Requested range exceeds test RPC limit");
         return logs
           .filter((log) => log.blockNumber >= from && log.blockNumber <= to)
           .map((log) => ({
@@ -473,6 +474,7 @@ function createSimulatedBesuChain(config: {
 
   return {
     transport,
+    mineBlock,
     genesisHash,
     requests,
     createEmergencyRequest,
@@ -513,6 +515,7 @@ test("oracle worker resolves valid and negative emergency requests, bounds retri
     oracleFacilityId: facilityB,
     initialTimestamp: 10_000n,
   });
+  for (let i = 0; i < 500; i++) sim.mineBlock();
 
   const serviceToken = "facility-b-oracle-service-token-2026";
   const mockApi = createMockFacilityApi({

@@ -53,7 +53,7 @@ export async function createAuditIndexer(config: {
 }) {
   const domain = indexDomain(config.manifest);
   const now = config.now ?? Date.now;
-  const batchSize = config.batchSize ?? 500n;
+  const batchSize = config.batchSize ?? 100n;
   if (batchSize < 1n || batchSize > 5_000n) throw new Error("Invalid audit batch size");
   await mkdir(dirname(config.statePath), { recursive: true });
   const lockPath = `${config.statePath}.lock`;
