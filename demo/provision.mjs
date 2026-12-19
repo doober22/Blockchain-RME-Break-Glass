@@ -5,12 +5,12 @@ import { parseEnv } from "node:util";
 import { createWalletClient, http, keccak256, parseEther, toHex, zeroHash } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { main as chainCommand } from "../infrastructure/chain.mjs";
-import { atomic, clients, environment, json, loadState, ROOT, settings } from "../infrastructure/lib.mjs";
+import { atomic, clients, environment, loadState, ROOT, settings } from "../infrastructure/lib.mjs";
 import { readArtifacts } from "../smart-contract/scripts/artifacts.ts";
 import { parseDeploymentManifest, verifyLiveDeployment } from "../frontend/integration.ts";
 import { recordFile, recordStore } from "../gateway/records.ts";
 import { demoEncounterDirectory } from "../oracle/mock-api-start.ts";
-import { deriveEmergencyContext } from "../oracle/mock-api.ts";
+import { issueDemoEncounter } from "../oracle/demo-encounter.ts";
 
 const secretsDir = join(ROOT, "secrets");
 const envPath = join(secretsDir, "demo.env");
@@ -47,6 +47,7 @@ async function demoConfig({ create = false } = {}) {
       ...keys,
       GATEWAY_RECORD_KEY: randomBytes(32).toString("hex"),
       ORACLE_SERVICE_TOKEN: randomBytes(32).toString("hex"),
+      ORACLE_OPERATOR_PASSWORD: randomBytes(18).toString("hex"),
       ORACLE_MOCK_FACILITY_ID: identifier("requester", oracle),
       ORACLE_API_BASE_URL: "http://127.0.0.1:8090",
     };
@@ -57,6 +58,10 @@ async function demoConfig({ create = false } = {}) {
   if (!contents) throw new DemoError("Run npm run demo:prepare first.");
 
   const env = parseEnv(contents.toString("utf8"));
+  if (create && !env.ORACLE_OPERATOR_PASSWORD) {
+    env.ORACLE_OPERATOR_PASSWORD = randomBytes(18).toString("hex");
+    await atomic(envPath, `${contents.toString("utf8").trimEnd()}\nORACLE_OPERATOR_PASSWORD=${env.ORACLE_OPERATOR_PASSWORD}\n`);
+  }
   const accounts = Object.fromEntries(Object.entries(roles).map(([role, name]) => {
     if (!/^0x[0-9a-f]{64}$/i.test(env[name] ?? "")) throw new DemoError(`Missing or invalid ${name} in secrets/demo.env.`);
     return [role, privateKeyToAccount(env[name])];
@@ -80,7 +85,7 @@ async function demoConfig({ create = false } = {}) {
 
 async function prepare() {
   const state = await loadState();
-  const { env, addresses } = await demoConfig({ create: true });
+  const { env, addresses, records } = await demoConfig({ create: true });
   for (const address of Object.values(addresses)) {
     if (sameAddress(address, state.deployer)) throw new DemoError("Demo roles cannot use the deployer wallet.");
     if (!state.accounts.some((approved) => sameAddress(approved, address))) {
@@ -93,10 +98,14 @@ async function prepare() {
   }
   // Keep service processes from inheriting the other wallets or the gateway's encryption key.
   const serviceSettings = {
-    facility: ["ORACLE_MOCK_FACILITY_ID", "ORACLE_SERVICE_TOKEN", "ORACLE_MOCK_PORT"],
+    facility: ["ORACLE_MOCK_FACILITY_ID", "ORACLE_SERVICE_TOKEN", "ORACLE_MOCK_PORT", "ORACLE_OPERATOR_PASSWORD", "ORACLE_DEMO_PATIENT", "ORACLE_DEMO_CLINICIAN", "ORACLE_DEMO_RECORD", "ORACLE_DEMO_RECORDS"],
     oracle: ["ORACLE_PRIVATE_KEY", "ORACLE_SERVICE_TOKEN", "ORACLE_API_BASE_URL"],
     gateway: ["GATEWAY_PRIVATE_KEY", "GATEWAY_RECORD_KEY"],
   };
+  env.ORACLE_DEMO_PATIENT = addresses.patient;
+  env.ORACLE_DEMO_CLINICIAN = addresses.clinician;
+  env.ORACLE_DEMO_RECORD = records[0].id;
+  env.ORACLE_DEMO_RECORDS = records.map(({ id }) => id).join(",");
   for (const [service, names] of Object.entries(serviceSettings)) {
     const lines = names.filter((name) => env[name] !== undefined).map((name) => `${name}=${JSON.stringify(env[name])}`);
     await atomic(join(secretsDir, `demo-${service}.env`), `${lines.join("\n")}\n`);
@@ -194,26 +203,9 @@ async function seed() {
 async function encounter(outcome) {
   const demo = await demoConfig();
   const env = await environment();
-  const state = await loadState({ env });
-  const { publicClient } = clients(env);
-  const [chainId, genesis, head] = await Promise.all([
-    publicClient.getChainId(), publicClient.getBlock({ blockNumber: 0n }), publicClient.getBlock(),
-  ]);
-  if (chainId !== 1337 || genesis.hash !== state.genesisHash) throw new DemoError("Expected the initialized local Besu chain.");
-  const approved = outcome === "approve";
-  const context = deriveEmergencyContext({
-    encounterId: toHex(randomBytes(32)), facilityId: demo.requester,
-    patientWallet: demo.addresses.patient, clinicianWallet: demo.addresses.clinician,
-    attendingClinicianWallet: demo.addresses.clinician, encounterStatus: "in-progress", visitClass: "EMER",
-    triageSeverity: approved ? "resuscitation" : "urgent",
-    responsiveness: approved ? "unresponsive" : "alert", consentCapable: !approved,
-    evidence: { salt: toHex(randomBytes(32)), canonicalEvidence: `Synthetic facility assessment: ${outcome}` },
-    observedAt: Number(head.timestamp),
-  });
-  await json(join(demoEncounterDirectory, `${context.encounterId}.json`), context);
-  console.log(JSON.stringify({ outcome, patient: demo.addresses.patient, clinician: demo.addresses.clinician,
-    recordId: demo.records[0].id, encounterId: context.encounterId, evidenceCommitment: context.evidenceCommitment,
-    validUntil: new Date(context.validUntil * 1000).toISOString() }, null, 2));
+  const handoff = await issueDemoEncounter({ selection: { facilityId: demo.requester, patient: demo.addresses.patient,
+    clinician: demo.addresses.clinician, recordId: demo.records[0].id }, outcome, directory: demoEncounterDirectory, rpcUrl: settings(env).rpcUrl });
+  console.log(JSON.stringify({ outcome, ...handoff }, null, 2));
 }
 
 const [command, ...args] = process.argv.slice(2);

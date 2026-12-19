@@ -1,11 +1,23 @@
-# Scaffold frontend
+# Frontend RME Break-Glass
 
-**Status:** helper integrasi tersedia; aplikasi, viem client, MetaMask connector, dan runtime UI masih **Planned**. Tidak ada package atau command startup.
+Frontend web TypeScript menggunakan viem dan MetaMask untuk membaca jaringan Besu Lokal (chain ID 1337), memeriksa deployment dan mengirim transaksi yang ditandatangani wallet. Jalankan dari root repository dengan Node.js 24, setelah chain dan layanan demo tersedia.
 
-Tanggung jawab target: patient consent, permintaan break-glass, status transaksi pending/final/reverted, expiry, dan riwayat audit. UI tidak memutuskan sendiri kebenaran emergency atau membuka akses tanpa gateway.
+```sh
+npm run frontend:start
+```
 
-**Input:** wallet MetaMask, RPC publik development, manifest deployment 1337, ABI, event/status kontrak. **Output:** transaksi bertanda tangan dan tampilan status; tidak ada private key atau ciphertext key dalam konfigurasi browser.
+Buka http://127.0.0.1:3000 dan pilih **Hubungkan wallet**. Jika jaringan berbeda, gunakan **Gunakan jaringan Besu** untuk menambahkan atau memilih jaringan development. Wallet yang memiliki izin situs dapat tersambung kembali secara otomatis. Periksa role dan kredensial pada menu wallet.
 
-`integration.ts` menyediakan guard dependency-free untuk manifest dan chain ID. Konsumsi publik yang direncanakan: ambil `smart-contract/deployments/1337.json` dan ABI terkait dari `smart-contract/abi/` saat build, validasi JSON melalui helper, lalu periksa `eth_chainId` wallet dan chain ID RPC sebelum membuat client kontrak. ABI exporter dan deployment tooling sekarang tersedia; hasil deployment lokal dicatat di panduan chain. Ulangi pemeriksaan ketika jaringan berubah dan sebelum aksi; tambahkan validasi schema manifest, receipt, bytecode, dan ABI saat mengintegrasikan viem.
+- **Pasien** melihat rekam medis, memberi dan mencabut izin baca, serta memantau akses darurat.
+- **Tenaga medis** melihat izin, membaca rekam medis melalui challenge gateway, mengimpor handoff assessment dan mengajukan permintaan darurat.
+- **Auditor** memantau antrean review, membuat komitmen laporan dan mengirim hasil review.
+- **Operator fasilitas** menggunakan [portal terpisah](http://127.0.0.1:8090/operator) dan login lokal untuk membuat assessment sintetis yang diverifikasi oracle secara independen.
 
-Jangan bundle deployment, oracle, gateway, atau encryption secrets; jangan mengimpor root `.env`. Lihat [kontrak integrasi](../docs/integration-contract.md) untuk format manifest dan batas validasi. Berikutnya: jalankan chain/deployment melalui panduan yang tersedia, pilih dan pin tooling UI/viem, kemudian implementasikan wallet dan alur use-case. Operasi medis controller masih stub; scaffold bukan dApp yang sudah berfungsi.
+Status transaksi, hash, blok dan ID objek dari event kontrak ditampilkan setelah konfirmasi. Metadata ledger diperbarui melalui indeks audit. Akses ke isi rekam medis tetap diputuskan oleh gateway dan smart contract. Isi rekam medis tidak disimpan pada browser dan dibersihkan ketika wallet berubah.
+
+Lihat [panduan demo](../docs/user-guide.md) untuk konfigurasi, role, dan langkah verifikasi. Konfigurasi browser tidak memuat private key, token layanan atau kunci enkripsi.
+
+```sh
+npm run frontend:typecheck
+npm run frontend:test
+```

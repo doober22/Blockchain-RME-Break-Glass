@@ -138,6 +138,7 @@ export function createMockFacilityApi(config: {
   serviceToken: string;
   encounters?: Iterable<EmergencyContext | SyntheticClinicalAssessment>;
   loadEncounter?: (encounterId: Hex) => Promise<unknown>;
+  operatorRoute?: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean>;
 }) {
   const facilityId = parseNonzeroBytes32(config.facilityId, "config.facilityId");
   if (typeof config.serviceToken !== "string" || config.serviceToken.trim().length < 16) {
@@ -175,14 +176,15 @@ export function createMockFacilityApi(config: {
   const server = createServer(
     { requestTimeout: 10_000, headersTimeout: 5_000, connectionsCheckingInterval: 1_000 },
     async (req, res) => {
-      if (req.method !== "GET") {
-        return sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET" });
-      }
       let url: URL;
       try {
         url = new URL(req.url ?? "/", "http://127.0.0.1");
       } catch {
         return sendJson(res, 400, { error: "invalid_path" });
+      }
+      if (config.operatorRoute && await config.operatorRoute(req, res, url)) return;
+      if (req.method !== "GET") {
+        return sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET" });
       }
       if (url.search.length > 0) {
         return sendJson(res, 400, { error: "unexpected_query_parameters" });

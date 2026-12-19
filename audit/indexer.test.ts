@@ -75,9 +75,23 @@ test("indexes scoped records, request history, closure, and distinct determinist
   assert.equal(workspace.notifications.total, 5);
   assert.equal(new Set(workspace.notifications.items.map((item) => item.id)).size, 5);
   assert.equal(workspace.stats.activeRequests, 0);
+  assert.equal(workspace.consents?.items[0]?.status, "active");
+  assert.equal(workspace.requests?.items[0]?.effectiveStatus, "closed");
+  assert.equal(workspace.requests?.items[0]?.decisionDeadline, 223);
   assert.equal(f.index.workspace({ role: "patient", account: address(99) }).records.total, 0);
   assert.equal(f.index.workspace({ role: "clinician", account: clinician }).records.total, 1);
   assert.ok(f.index.workspace({ role: "auditor", account: address(13) }).history.total >= 4);
+});
+
+test("consent revocation and emergency expiry follow the indexed chain timestamp", async (t) => {
+  const f = await fixture(t);
+  const logs = events().filter((entry) => !["EmergencyClosed", "EmergencyReviewed"].includes(entry.name));
+  logs.push(event(7, "ConsentRevoked", { consentId: "1", patient, clinician, recordId }, 1));
+  f.setLogs(logs); f.setBlockTimestamp(1000); await f.index.sync();
+  const workspace = f.index.workspace({ role: "clinician", account: clinician });
+  assert.equal(workspace.consents?.items[0]?.status, "revoked");
+  assert.equal(workspace.requests?.items[0]?.effectiveStatus, "expired");
+  assert.equal(workspace.stats.activeRequests, 0);
 });
 
 test("restart resumes the persisted block without duplicating events or notifications", async (t) => {

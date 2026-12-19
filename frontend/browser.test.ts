@@ -136,6 +136,7 @@ async function pageFixture(t: TestContext, alteredCode = false, withGateway = fa
   const provider: Eip1193Provider = {
     async request({ method, params }) {
       if (method === "eth_chainId") return walletChain;
+      if (method === "eth_getBlockByNumber") return { hash: manifest.genesisHash };
       if (method === "eth_accounts" || method === "eth_requestAccounts") return accounts;
       if (method === "eth_sendTransaction") {
         const [tx] = params as [{ to: string; from: string; data: Hex }];

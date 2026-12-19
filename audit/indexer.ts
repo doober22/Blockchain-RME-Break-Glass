@@ -1,9 +1,11 @@
 import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { keccak256, toHex } from "viem";
 import type { DeploymentManifest } from "../frontend/integration.ts";
-import type { AuditEvent, AuditReviewItem, AuditRole, AuditSnapshot, IndexDomain, IndexedRecord, IndexedRequest, LedgerSource, Workspace } from "./types.ts";
+import type { AuditEvent, AuditReviewItem, AuditRole, AuditSnapshot, IndexDomain, IndexedRecord, IndexedConsent, RequestSummary, LedgerSource, Workspace } from "./types.ts";
 
 const reviewTargetSeconds = 24 * 60 * 60;
+const clinicianRole = keccak256(toHex("CLINICIAN_ROLE"));
 
 export function indexDomain(manifest: DeploymentManifest): IndexDomain {
   return {
@@ -25,15 +27,27 @@ function validEvent(event: AuditEvent) {
 
 function project(snapshot: AuditSnapshot) {
   const records = new Map<string, IndexedRecord>();
-  const requests = new Map<string, IndexedRequest>();
-  const consents = new Map<string, { patient: string; clinician: string; recordId: string }>();
+  const requests = new Map<string, RequestSummary>();
+  const consents = new Map<string, IndexedConsent>();
+  const timestamp = snapshot.lastBlockTimestamp ?? 0;
+  const participants = new Map<string, { facilityId: string; active: boolean; validUntil: number }>();
+  const clinicianAccounts = new Set<string>();
+  const facilities = new Map<string, boolean>();
   for (const event of snapshot.events) {
+    if (event.name === "FacilityRegistered" || event.name === "FacilityStatusChanged") facilities.set(String(event.args.facilityId), event.name === "FacilityRegistered" || event.args.active === true);
+    if (event.name === "ParticipantRegistered" || event.name === "ParticipantUpdated") {
+      participants.set(String(event.args.account), { facilityId: String(event.args.facilityId), active: event.name === "ParticipantRegistered" || event.args.active === true, validUntil: Number(event.args.validUntil) });
+    }
+    if ((event.name === "ParticipantRegistered" || event.name === "RoleGranted") && event.args.role === clinicianRole) clinicianAccounts.add(String(event.args.account));
+    if (event.name === "RoleRevoked" && event.args.role === clinicianRole) clinicianAccounts.delete(String(event.args.account));
     if (event.record) records.set(event.record.recordId, { ...event.record });
     if (event.name === "RecordDeactivated") {
       const record = records.get(String(event.args.recordId));
       if (record) record.active = false;
     }
-    if (event.request) requests.set(event.request.requestId, { ...event.request });
+    if (event.request) requests.set(event.request.requestId, { ...event.request,
+      decisionDeadline: Number(event.args.deadline ?? event.request.createdAt + 120),
+      transactionHash: event.transactionHash, effectiveStatus: "pending" });
     const request = requests.get(String(event.args.requestId));
     if (request && event.name === "EmergencyResolved") {
       request.status = event.args.approved === true ? 2 : 1;
@@ -43,9 +57,26 @@ function project(snapshot: AuditSnapshot) {
     if (request && event.name === "EmergencyClosed") request.status = 3;
     if (event.name === "ConsentGranted") consents.set(String(event.args.consentId), {
       patient: String(event.args.patient), clinician: String(event.args.clinician), recordId: String(event.args.recordId),
+      consentId: String(event.args.consentId), expiresAt: Number(event.args.expiresAt), revoked: false,
+      transactionHash: event.transactionHash, status: "active",
     });
+    if (event.name === "ConsentRevoked") {
+      const consent = consents.get(String(event.args.consentId));
+      if (consent) consent.revoked = true;
+    }
   }
-  return { records, requests, consents };
+  for (const consent of consents.values()) consent.status = consent.revoked ? "revoked" : consent.expiresAt <= timestamp ? "expired" : "active";
+  for (const request of requests.values()) {
+    request.effectiveStatus = request.status === 1 ? "rejected" : request.status === 3 ? "closed"
+      : request.status === 2 ? (request.expiresAt <= timestamp ? "expired" : "active")
+      : request.decisionDeadline <= timestamp ? "expired" : "pending";
+  }
+  const clinicians = [...clinicianAccounts].flatMap((account) => {
+    const participant = participants.get(account);
+    if (!participant?.active || participant.validUntil <= timestamp || !facilities.get(participant.facilityId)) return [];
+    return [{ account, facilityId: participant.facilityId }];
+  });
+  return { records, requests, consents, clinicians };
 }
 
 export async function createAuditIndexer(config: {
@@ -143,7 +174,7 @@ export async function createAuditIndexer(config: {
     },
     workspace(query: { role: AuditRole; account?: string; page?: number; limit?: number; search?: string }): Workspace {
       const account = query.account?.toLowerCase();
-      const { records, requests, consents } = project(snapshot);
+      const { records, requests, consents, clinicians } = project(snapshot);
       const related = (event: AuditEvent) => {
         if (query.role === "observer") return true;
         const request = requests.get(String(event.args.requestId ?? (event.args.mode === 1 ? event.args.grantId : "")));
@@ -155,6 +186,8 @@ export async function createAuditIndexer(config: {
       const scopedRequests = [...requests.values()].filter((request) => query.role === "observer" || query.role === "auditor"
         || request[query.role === "patient" ? "patient" : "clinician"] === account);
       const relatedIds = new Set(scopedRequests.flatMap((request) => request.recordIds));
+      const scopedConsents = [...consents.values()].filter((consent) => query.role === "observer"
+        || (query.role === "patient" && consent.patient === account) || (query.role === "clinician" && consent.clinician === account));
       if (query.role === "clinician") {
         for (const consent of consents.values()) if (consent.clinician === account) relatedIds.add(consent.recordId);
       }
@@ -195,11 +228,13 @@ export async function createAuditIndexer(config: {
       }
       return {
         domain,
-        status: { lastBlock: snapshot.lastBlock, updatedAt: snapshot.updatedAt,
+        status: { lastBlock: snapshot.lastBlock, updatedAt: snapshot.updatedAt, chainTimestamp: snapshot.lastBlockTimestamp,
           stale: lastError !== null || snapshot.updatedAt === 0 || now() - snapshot.updatedAt > 15_000, error: lastError },
         stats: { records: catalogue.length, events: history.length, requests: scopedRequests.length,
-          activeRequests: scopedRequests.filter((request) => request.status === 2 && request.expiresAt > Math.floor(now() / 1_000)).length },
+          activeRequests: scopedRequests.filter((request) => request.effectiveStatus === "active").length },
         records: paginate(catalogue), history: paginate(history),
+        consents: paginate(scopedConsents.reverse()), requests: paginate([...scopedRequests].reverse()),
+        clinicians: query.role === "patient" ? clinicians : [],
         ...(reviews && { reviews }),
         notifications: { items: notifications.slice(0, 100), total: notifications.length },
       };

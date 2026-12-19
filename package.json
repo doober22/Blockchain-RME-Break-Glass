@@ -31,7 +31,7 @@
     "oracle:start": "node oracle/main.ts",
     "oracle:mock-api": "node --env-file-if-exists=secrets/demo-facility.env oracle/mock-api-start.ts",
     "oracle:typecheck": "node smart-contract/node_modules/typescript/bin/tsc -p oracle/tsconfig.json",
-    "oracle:test": "node --test oracle/emergency-context.test.ts oracle/worker.test.ts",
+    "oracle:test": "node --test oracle/emergency-context.test.ts oracle/worker.test.ts oracle/operator.test.ts",
     "oracle:test:besu": "node --test oracle/besu.test.ts",
     "frontend:start": "npm run frontend:build && node frontend/main.ts",
     "frontend:typecheck": "node smart-contract/node_modules/typescript/bin/tsc -p frontend/tsconfig.json",

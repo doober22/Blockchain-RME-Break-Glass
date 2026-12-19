@@ -31,6 +31,8 @@ export function renderWorkspaceHtml() {
       <nav class="main-nav" id="main-nav">
         <button type="button" data-view="overview" aria-current="page">${icons.overview}<span>Ringkasan</span></button>
         <button type="button" data-view="records">${icons.records}<span>Rekam medis</span></button>
+        <button type="button" data-view="consents" id="consent-nav" hidden>${icons.records}<span>Izin baca</span></button>
+        <button type="button" data-view="emergencies" id="emergency-nav" hidden>${icons.history}<span>Akses darurat</span></button>
         <button type="button" data-view="history">${icons.history}<span>Riwayat akses</span></button>
         <button type="button" data-view="reviews" id="review-nav" hidden>${icons.records}<span>Tinjauan darurat</span></button>
         <button type="button" data-view="notifications">${icons.bell}<span>Notifikasi</span><span class="nav-count" id="nav-unread" hidden>0</span></button>
@@ -53,11 +55,12 @@ export function renderWorkspaceHtml() {
             </div>
           </details>
           <button type="button" class="icon-button notification-trigger" id="open-notifications" aria-label="Buka notifikasi">${icons.bell}<span class="notification-dot" id="header-unread" hidden></span></button>
+          <a id="facility-operator" class="button button-secondary" href="http://127.0.0.1:8090/operator" target="_blank" rel="noopener noreferrer">Operator fasilitas</a>
           <button id="connect-wallet" class="button button-primary" type="button" disabled>${icons.wallet}<span>Hubungkan wallet</span></button>
           <details class="popover" id="wallet-menu" hidden>
             <summary class="wallet-trigger">${icons.wallet}<span id="wallet-short">Wallet</span>${icons.chevron}</summary>
             <div class="popover-body">
-              <h2>Wallet terhubung</h2><dl class="technical-list"><dt>Alamat</dt><dd id="wallet-account">—</dd><dt>Kredensial</dt><dd id="wallet-credential">—</dd><dt>Role eligible</dt><dd id="wallet-roles">—</dd></dl>
+              <h2>Wallet terhubung</h2><dl class="technical-list"><dt>Alamat</dt><dd id="wallet-account">—</dd><dt>Saldo</dt><dd id="wallet-balance">—</dd><dt>Kredensial</dt><dd id="wallet-credential">—</dd><dt>Role eligible</dt><dd id="wallet-roles">—</dd></dl>
               <button type="button" class="button button-secondary full-width" id="disconnect-wallet">Putuskan tampilan</button>
             </div>
           </details>
@@ -68,7 +71,12 @@ export function renderWorkspaceHtml() {
           <div><h1 id="page-title">Ringkasan</h1><p id="page-description">Metadata, izin, dan riwayat dalam satu ruang kerja.</p></div>
           <label class="role-control">Tampilan<select id="role-select" disabled><option value="observer">Umum</option></select></label>
         </div>
-        <div class="wallet-status" role="status" aria-live="polite"><span id="network-blocked">Memuat koneksi…</span><span id="network-ok" hidden></span></div>
+        <div class="wallet-status" role="status" aria-live="polite"><span id="network-blocked">Memuat koneksi…</span><span id="network-ok" hidden></span>
+          <button id="switch-network" type="button" class="button button-secondary" hidden>Gunakan jaringan Besu</button>
+          <a id="install-wallet" href="https://metamask.io/download/" target="_blank" rel="noopener noreferrer" hidden>Pasang MetaMask</a>
+          <button id="retry-wallet" type="button" class="button button-secondary" hidden>Coba lagi</button>
+        </div>
+        <section id="role-actions" class="role-actions" aria-label="Aksi utama" hidden></section>
         <details id="access-panel" class="panel access-panel" hidden>
           <summary>Kelola akses ${icons.chevron}</summary>
           <div class="access-body">

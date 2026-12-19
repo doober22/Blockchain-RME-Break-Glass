@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseAbi, type Hash, type TransactionReceipt } from "viem";
+import { encodeAbiParameters, encodeEventTopics, parseAbi, type Hash, type TransactionReceipt } from "viem";
 import { createTransactionController, type TransactionState } from "./transactions.ts";
 
 const account = "0x1111111111111111111111111111111111111111" as const;
@@ -58,4 +58,34 @@ test("receipt timeout retains submitted status and refresh never resends the tra
   timeout = false;
   assert.equal((await f.transactions.refresh()).status, "confirmed");
   assert.equal(f.sends(), 1);
+});
+
+test("confirmed grant extracts its ID from the verified controller and keeps pending receipts per account", async () => {
+  const other = "0x4444444444444444444444444444444444444444" as const;
+  const abi = parseAbi(["function grantConsent(address clinician,bytes32 recordId,uint64 expiresAt)",
+    "event ConsentGranted(uint256 indexed consentId,address indexed patient,address indexed clinician,bytes32 recordId,uint64 expiresAt)"]);
+  const topics = encodeEventTopics({ abi, eventName: "ConsentGranted", args: { consentId: 19n, patient: account, clinician: other } });
+  const data = encodeAbiParameters([{ type: "bytes32" }, { type: "uint64" }], [hash, 1234n]);
+  let active: typeof account | typeof other = account;
+  let timeout = true;
+  const transactions = createTransactionController({
+    guard: { async guardBeforeAction() { return { account: active }; }, getState() { return { contracts: { ParticipantRegistry: registry, MedicalAccessController: controller } }; } },
+    provider: { async request({ method }) { return method === "eth_chainId" ? "0x539" : hash; } },
+    onChange() {}, async waitForReceipt() {
+      if (timeout) throw new Error("pending");
+      return { status: "success", blockNumber: 55n, logs: [{ address: controller,
+        topics: topics as TransactionReceipt["logs"][number]["topics"], data, blockHash: hash, blockNumber: 55n,
+        transactionHash: hash, transactionIndex: 0, logIndex: 0, removed: false }] };
+    },
+  });
+  const grant = { contract: "MedicalAccessController" as const, abi, functionName: "grantConsent", args: [other, hash, 1234n] };
+  transactions.setAccount(account);
+  assert.equal((await transactions.send(grant)).status, "submitted");
+  active = other; transactions.setAccount(other);
+  assert.equal(transactions.getState().status, "idle");
+  active = account; transactions.setAccount(account); timeout = false;
+  const receipt = await transactions.refresh();
+  assert.equal(receipt.objectId, "19");
+  assert.equal(receipt.blockNumber, "55");
+  assert.equal(receipt.hash, hash);
 });

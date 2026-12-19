@@ -1,11 +1,13 @@
-import type { AuditEvent, AuditReviewItem, AuditRole, IndexedRecord, Workspace } from "../audit/types.ts";
+import type { AuditEvent, AuditReviewItem, AuditRole, IndexedRecord, IndexedConsent, RequestSummary, Workspace } from "../audit/types.ts";
 import type { WalletParticipantStatus } from "./integration.ts";
 import type { AccessAction } from "./access.ts";
 
-type View = "overview" | "records" | "history" | "notifications" | "reviews";
+type View = "overview" | "records" | "history" | "notifications" | "reviews" | "consents" | "emergencies";
 const views: Record<View, { title: string; description: string }> = {
   overview: { title: "Ringkasan", description: "Metadata, izin, dan riwayat dalam satu ruang kerja." },
   records: { title: "Rekam medis", description: "Telusuri metadata rekam medis. Buka baris untuk detail." },
+  consents: { title: "Izin baca", description: "Kelola consent aktif, dicabut, dan kedaluwarsa." },
+  emergencies: { title: "Akses darurat", description: "Pantau keputusan oracle, scope, dan masa berlaku akses." },
   history: { title: "Riwayat akses", description: "Jejak aktivitas yang dicatat oleh kontrak konsorsium." },
   notifications: { title: "Notifikasi", description: "Pembaruan permintaan dan penggunaan akses darurat." },
   reviews: { title: "Tinjauan darurat", description: "Periksa permintaan yang pernah aktif dan prioritaskan tinjauan yang terlambat." },
@@ -42,6 +44,7 @@ export function createWorkspaceView(config: {
   document: Document; fetchImpl: typeof fetch; storage?: Pick<Storage, "getItem" | "setItem">; pollMs?: number;
   onProfile?: (profile: WalletParticipantStatus | undefined, role: AuditRole) => void;
   onAccess?: (action: AccessAction, fields: Record<string, string>) => void;
+  onSuggestions?: (records: IndexedRecord[], clinicians: NonNullable<Workspace["clinicians"]>) => void;
 }) {
   const { document, fetchImpl } = config;
   const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -162,10 +165,10 @@ export function createWorkspaceView(config: {
     if (event.name === "AccessAuthorized") fields.push(["Makna", "Otorisasi on-chain; bukan bukti pengiriman rekam medis."]);
     row.append(summary, details(fields));
     const { consentId, recordId, requestId, clinician, patient } = event.args;
-    if (event.name === "ConsentGranted" && role === "patient" && patient === profile?.account.toLowerCase()) {
+    if (event.name === "ConsentGranted" && !data?.consents && role === "patient" && patient === profile?.account.toLowerCase()) {
       rowAction(row, "revoke", "Cabut izin baca", { id: String(consentId) });
     }
-    if (event.name === "ConsentGranted" && role === "clinician" && clinician === profile?.account.toLowerCase()) {
+    if (event.name === "ConsentGranted" && !data?.consents && role === "clinician" && clinician === profile?.account.toLowerCase()) {
       rowAction(row, "read", "Baca dengan izin ini", { id: String(consentId), recordId: String(recordId), mode: "0" });
     }
     if (requestId && (role === "patient" || role === "clinician")) {
@@ -215,8 +218,37 @@ export function createWorkspaceView(config: {
     rowAction(row, "status", "Periksa status permintaan", { id: item.requestId });
     return retainRow(row, `review:${item.requestId}`, JSON.stringify(item));
   }
+  const timestamp = (value: number) => value ? new Date(value * 1_000).toLocaleString("id-ID") : "—";
+  function consentRow(item: IndexedConsent) {
+    const row = node("details", "activity-row");
+    const summary = node("summary", "activity-summary");
+    const labels = { active: "Aktif", expired: "Kedaluwarsa", revoked: "Dicabut" };
+    summary.append(node("strong", "activity-copy", `Izin #${item.consentId} · ${shortId(item.recordId)}`), node("span", "tag", labels[item.status]));
+    row.append(summary, details([["Pasien", item.patient], ["Tenaga medis", item.clinician], ["Rekam medis", item.recordId],
+      ["Berlaku hingga", timestamp(item.expiresAt)], ["Transaksi grant", item.transactionHash]]));
+    if (item.status === "active" && role === "patient") rowAction(row, "revoke", "Cabut izin", { id: item.consentId });
+    if (item.status === "active" && role === "clinician") rowAction(row, "read", "Periksa dan baca", { id: item.consentId, recordId: item.recordId, mode: "0" });
+    return retainRow(row, `consent:${item.consentId}`, JSON.stringify(item));
+  }
+  function emergencyRow(item: RequestSummary) {
+    const row = node("details", "activity-row");
+    const summary = node("summary", "activity-summary");
+    const labels = { pending: "Menunggu oracle", rejected: "Ditolak", active: "Aktif", closed: "Ditutup", expired: "Kedaluwarsa" };
+    const expiry = item.effectiveStatus === "pending" ? item.decisionDeadline : item.effectiveStatus === "active" ? item.expiresAt : 0;
+    const timeLeft = expiry && data?.status.chainTimestamp !== undefined ? Math.max(0, expiry - data.status.chainTimestamp) : undefined;
+    summary.append(node("strong", "activity-copy", `Permintaan #${item.requestId} · ${item.recordIds.length} rekam medis`), node("span", "tag", `${labels[item.effectiveStatus]}${timeLeft !== undefined ? ` · ${timeLeft} detik` : ""}`));
+    row.append(summary, details([["Pasien", item.patient], ["Tenaga medis", item.clinician], ["Scope", item.recordIds.join("\n")],
+      ["Batas keputusan oracle", timestamp(item.decisionDeadline)], ["Akses berlaku hingga", timestamp(item.expiresAt)], ["Transaksi request", item.transactionHash]]));
+    rowAction(row, "status", "Periksa status dan aksi", { id: item.requestId });
+    if (item.effectiveStatus === "active" && role === "clinician") {
+      for (const recordId of item.recordIds) rowAction(row, "read", `Baca ${shortId(recordId)}`, { id: item.requestId, recordId, mode: "1" });
+    }
+    if (item.effectiveStatus === "active" && role !== "auditor") rowAction(row, "close", "Tutup akses", { id: item.requestId });
+    return retainRow(row, `emergency:${item.requestId}`, JSON.stringify([item, timeLeft]));
+  }
   function render() {
     if (!data) return;
+    config.onSuggestions?.(data.records.items, data.clinicians ?? []);
     previousRows = new Map([...content.querySelectorAll<HTMLDetailsElement>("details[data-row-key]")]
       .map((row) => [row.dataset.rowKey!, row]));
     const focused = content.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined;
@@ -250,7 +282,14 @@ export function createWorkspaceView(config: {
       content.append(grid);
     } else if (view === "records") content.append(records);
     else if (view === "history") content.append(activity);
-    else if (view === "reviews") {
+    else if (view === "consents" || view === "emergencies") {
+      const list = view === "consents" ? panel("Daftar izin", `${data.consents?.total ?? 0} izin tercatat`)
+        : panel("Permintaan darurat", `${data.requests?.total ?? 0} permintaan tercatat`);
+      const rows = view === "consents" ? data.consents?.items.map(consentRow) : data.requests?.items.map(emergencyRow);
+      if (rows?.length) list.append(...rows);
+      else list.append(empty("Belum ada data", "Aksi terkonfirmasi akan muncul setelah sinkronisasi."));
+      content.append(list);
+    } else if (view === "reviews") {
       const reviews = panel("Daftar tinjauan", `${data.reviews?.total ?? 0} permintaan pernah aktif`);
       if (!data.reviews?.items.length) {
         reviews.append(empty("Belum ada permintaan untuk ditinjau", search ? "Coba kata pencarian lain." : "Permintaan muncul setelah diaktifkan."));
@@ -274,11 +313,13 @@ export function createWorkspaceView(config: {
       replacement?.focus({ preventScroll: true });
     }
     previousRows.clear();
-    const paginated = view === "reviews" ? data.reviews ?? { pages: 1 } : view === "records" ? data.records : data.history;
-    get("page-controls").hidden = view === "overview" || view === "notifications" || paginated.pages <= 1;
-    get("page-label").textContent = `Halaman ${page} dari ${paginated.pages}`;
+    const paginated = view === "reviews" ? data.reviews : view === "consents" ? data.consents
+      : view === "emergencies" ? data.requests : view === "records" ? data.records : data.history;
+    const pages = paginated?.pages ?? 1;
+    get("page-controls").hidden = view === "overview" || view === "notifications" || pages <= 1;
+    get("page-label").textContent = `Halaman ${page} dari ${pages}`;
     get<HTMLButtonElement>("previous-page").disabled = page <= 1;
-    get<HTMLButtonElement>("next-page").disabled = page >= paginated.pages;
+    get<HTMLButtonElement>("next-page").disabled = page >= pages;
     content.setAttribute("aria-busy", "false");
     updateUnread();
   }
@@ -320,12 +361,27 @@ export function createWorkspaceView(config: {
   }
   function navigate(next: View) {
     if (next === "reviews" && role !== "auditor") return;
+    if (["consents", "emergencies"].includes(next) && role === "observer") return;
     setView(next);
     void load(true);
   }
   function updateRoleView() {
     get("review-nav").hidden = role !== "auditor";
+    get("consent-nav").hidden = role !== "patient" && role !== "clinician";
+    get("emergency-nav").hidden = role === "observer";
     if (role !== "auditor" && view === "reviews") setView("overview");
+    if ((role === "observer" && ["consents", "emergencies"].includes(view)) || (role === "auditor" && view === "consents")) setView("overview");
+    const actionPanel = get("role-actions");
+    actionPanel.replaceChildren();
+    actionPanel.hidden = role === "observer";
+    const add = (label: string, run: () => void) => {
+      const button = node("button", "button button-secondary", label);
+      button.type = "button"; button.addEventListener("click", run); actionPanel.append(button);
+    };
+    if (role === "patient") { add("Beri izin baca", () => config.onAccess?.("grant", {})); add("Kelola izin", () => navigate("consents")); }
+    if (role === "clinician") { add("Ajukan akses darurat", () => config.onAccess?.("request", {})); add("Izin baca", () => navigate("consents")); }
+    if (role === "auditor") add("Buka antrean tinjauan", () => navigate("reviews"));
+    if (role !== "observer") add("Pantau akses darurat", () => navigate("emergencies"));
   }
   for (const button of document.querySelectorAll<HTMLElement>("[data-view]")) {
     button.addEventListener("click", () => navigate(button.dataset.view as View));
@@ -353,6 +409,7 @@ export function createWorkspaceView(config: {
     setProfile(next?: WalletParticipantStatus) {
       const sameAccount = next?.account === profile?.account;
       profile = next;
+      config.onSuggestions?.([], []);
       const available: AuditRole[] = next ? (Object.keys(roleIds) as (keyof typeof roleIds)[])
         .filter((key) => next.eligibleRoles.includes(roleIds[key])) : [];
       if (!available.includes(role) || !sameAccount) role = available[0] ?? "observer";

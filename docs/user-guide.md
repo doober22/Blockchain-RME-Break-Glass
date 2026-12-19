@@ -10,6 +10,21 @@ Gunakan chain development lokal dan data sintetis. Mulai dengan urutan pertama k
 
 Gunakan file `secrets/demo.env` secara lokal. Impor `DEMO_PATIENT_PRIVATE_KEY`, `DEMO_CLINICIAN_PRIVATE_KEY`, dan `DEMO_AUDITOR_PRIVATE_KEY` ke MetaMask pada profil development. Gunakan RPC `http://127.0.0.1:8545` dengan chain ID `1337`. Provisioning menghasilkan file environment terpisah di `secrets/` untuk API fasilitas, worker oracle, dan gateway. Jalankan setiap layanan dengan file khususnya sesuai README.
 
+Jalankan `npm run demo:prepare` kembali untuk deployment lama agar file `secrets/demo-facility.env` juga berisi `ORACLE_OPERATOR_PASSWORD` dan pilihan record sintetis. Jangan bagikan file environment atau private key dalam video. Restart API fasilitas setelah konfigurasi berubah.
+
+## Demonstrasi browser
+
+1. Buka [frontend RME](http://127.0.0.1:3000). Pilih **Hubungkan wallet** dan setujui MetaMask. Jika belum menggunakan Besu, pilih **Gunakan jaringan Besu** lalu setujui perubahan jaringan. Untuk konfigurasi jaringan manual, gunakan nama `RME Besu Local`, RPC `http://127.0.0.1:8545`, chain ID 1337, dan simbol `ETH`. Gunakan akun sintetis yang telah diimpor sesuai role.
+2. **Pasien:** pilih **Rekam medis**, buka record triase, dan pilih **Beri izin baca**. Masukkan alamat tenaga medis dari wallet atau output provisioning, pilih waktu berakhir di masa depan, lalu tandatangani. Konfirmasi menampilkan hash, blok dan ID izin. Daftar **Izin baca** menampilkan status consent saat ini.
+3. **Tenaga medis:** ganti akun melalui MetaMask. Buka **Izin baca**, pilih izin aktif lalu **Periksa dan baca**. Konfirmasikan tanda tangan challenge. Gateway memeriksa izin dan hanya mengirim data sintetis yang dapat dibaca. Tampilkan event `AccessAuthorized` melalui **Riwayat akses**.
+4. **Pasien:** ganti kembali akun, buka izin tersebut dan pilih **Cabut izin**. Tampilkan transaksi yang terkonfirmasi. Ganti ke dokter dan ulangi pembacaan menggunakan ID lama untuk memperlihatkan penolakan gateway.
+5. **Operator fasilitas:** buka [portal operator](http://127.0.0.1:8090/operator), login dengan `ORACLE_OPERATOR_PASSWORD` dari `secrets/demo-facility.env`, pilih record triase, pasien, tenaga medis dan skenario resusitasi. Pilih **Buat assessment**, kemudian **Salin handoff**. Handoff berlaku 60 detik sejak timestamp blok observasi. Siapkan wallet tenaga medis sebelum membuat assessment.
+6. **Tenaga medis:** pilih **Ajukan akses darurat**, tempel JSON handoff dan pilih **Isi dari handoff**. Periksa scope dan durasi, lalu kirim transaksi di MetaMask. Pantau permintaan berdasarkan ID pada **Akses darurat**. Oracle membaca konteks fasilitas dan mengirim transaksi keputusan secara independen. Buka status permintaan untuk menampilkan keputusan, batas grant, dan aksi pembacaan. Baca record triase, lalu coba record riwayat menggunakan mode darurat dan request ID yang sama untuk memperlihatkan penolakan di luar scope.
+7. **Pasien:** buka **Notifikasi** atau **Akses darurat**, periksa kejadian dan tutup grant jika masih aktif. Operator dapat mengulang langkah 5 dengan skenario urgent dan pasien sadar untuk mendemonstrasikan keputusan negatif. Jika assessment atau request kedaluwarsa, buat assessment baru dan kirim permintaan baru.
+8. **Auditor:** buka **Tinjauan darurat**, pilih permintaan yang pernah aktif, periksa detail dan pilih **Siapkan tinjauan**. Pilih verdict, isi laporan, pilih **Buat komitmen laporan** dan unduh laporan JSON jika perlu. Kirim transaksi. Tampilkan `EmergencyReviewed` dan hasil review melalui status permintaan.
+
+Untuk video, tampilkan interaksi setiap role, konfirmasi MetaMask, hash dan blok transaksi, serta event kontrak dalam riwayat. Kegagalan oracle tidak memberikan grant. Bila MetaMask melaporkan jaringan yang benar tetapi genesis berbeda, periksa alamat RPC jaringan MetaMask dan deployment lokal.
+
 ## Oracle, gateway, dan API fasilitas
 
 | Pengaturan | Pemakaian |

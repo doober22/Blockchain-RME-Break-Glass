@@ -25,15 +25,50 @@ import {
   parseVerificationArtifacts,
   validateIntegration,
   verifyLiveDeployment,
+  switchBesuNetwork,
   type DeploymentManifest,
   type Eip1193Provider,
 } from "./integration.ts";
 import { createFrontendServer } from "./server.ts";
 import { createMockRpcTransport, verificationArtifacts } from "./test-support.ts";
+import { parseEmergencyHandoff, prepareReviewReport } from "./access.ts";
 
 const bytes32 = (value: number): Hex => toHex(value, { size: 32 });
 const CLINICIAN_ROLE = keccak256(toHex("CLINICIAN_ROLE"));
 const committedManifestPath = fileURLToPath(new URL("../smart-contract/deployments/1337.json", import.meta.url));
+
+test("wallet network setup adds the missing chain and verifies the wallet's genesis independently", async () => {
+  const calls: string[] = [];
+  let chain = "0x1";
+  const manifest = parseDeploymentManifest(JSON.parse(await readFile(committedManifestPath, "utf8")));
+  const provider: Eip1193Provider = { async request({ method }) {
+    calls.push(method);
+    if (method === "wallet_switchEthereumChain" && chain === "0x1") throw { code: 4902 };
+    if (method === "wallet_addEthereumChain") { chain = "0x539"; return null; }
+    if (method === "eth_chainId") return chain;
+    if (method === "eth_accounts") return [manifest.deployer];
+    if (method === "eth_getBlockByNumber") return { hash: bytes32(999) };
+    return null;
+  } };
+  await switchBesuNetwork(provider, "http://127.0.0.1:8545");
+  assert.deepEqual(calls, ["wallet_switchEthereumChain", "wallet_addEthereumChain", "eth_chainId"]);
+  const guard = createWalletGuard({ provider, manifest, artifacts: verificationArtifacts, transport: createMockRpcTransport({ manifest }) });
+  await assert.rejects(guard.inspect(), /Wallet genesis hash/);
+  await assert.rejects(switchBesuNetwork({ async request() { throw { code: 4001 }; } }, "http://127.0.0.1:8545"), { code: 4001 });
+  guard.destroy();
+});
+
+test("emergency handoff binds the clinician and review reports produce stable commitments", () => {
+  const patient = "0x1111111111111111111111111111111111111111";
+  const clinician = "0x2222222222222222222222222222222222222222";
+  const handoff = JSON.stringify({ patient, clinician, recordId: bytes32(1), encounterId: bytes32(2), evidenceCommitment: bytes32(3), validUntil: "2026-12-19T09:00:00Z" });
+  assert.equal(parseEmergencyHandoff(handoff, clinician).recordId, bytes32(1));
+  assert.throws(() => parseEmergencyHandoff(handoff, patient), /wallet tenaga medis lain/);
+  assert.throws(() => parseEmergencyHandoff("bad", clinician), /JSON/);
+  const first = prepareReviewReport("1", clinician, "1", "Synthetic report");
+  assert.equal(first.commitment, prepareReviewReport("1", clinician, "1", "Synthetic report").commitment);
+  assert.notEqual(first.commitment, prepareReviewReport("2", clinician, "1", "Synthetic report").commitment);
+});
 
 
 test("manifest validator accepts schemaVersion 1 1337.json and rejects legacy or malformed manifests", async () => {
@@ -185,6 +220,7 @@ test("wallet guard blocks wrong networks on chainChanged, tracks participant rol
   const provider: Eip1193Provider = {
     async request({ method, params }) {
       if (method === "eth_chainId") return walletChainId;
+      if (method === "eth_getBlockByNumber") return { hash: manifest.genesisHash };
       if (method === "eth_requestAccounts" || method === "eth_accounts") return walletAccounts;
       if (method === "personal_sign") {
         const [message, signer] = params as [string, Address];
@@ -291,7 +327,11 @@ test("wallet changes during asynchronous deployment verification invalidate the 
   let account = "0x2222222222222222222222222222222222222222";
   const listeners = new Set<(payload: unknown) => void>();
   const provider: Eip1193Provider = {
-    async request({ method }) { return method === "eth_chainId" ? "0x539" : [account]; },
+    async request({ method }) {
+      if (method === "eth_chainId") return "0x539";
+      if (method === "eth_getBlockByNumber") return { hash: manifest.genesisHash };
+      return [account];
+    },
     on(event, listener) { if (event === "accountsChanged") listeners.add(listener); },
     removeListener(event, listener) { if (event === "accountsChanged") listeners.delete(listener); },
   };
@@ -330,6 +370,7 @@ test("wallet change while signing prevents submitting the gateway read", async (
   const provider: Eip1193Provider = {
     async request({ method }) {
       if (method === "eth_chainId") return "0x539";
+      if (method === "eth_getBlockByNumber") return { hash: manifest.genesisHash };
       if (method === "personal_sign") {
         account = "0x3333333333333333333333333333333333333333";
         for (const listener of listeners) listener([account]);

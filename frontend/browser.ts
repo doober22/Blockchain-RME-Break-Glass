@@ -1,4 +1,5 @@
-import { createWalletGuard, parseDeploymentManifest, parseVerificationArtifacts, type Eip1193Provider } from "./integration.ts";
+import { createFrontendPublicClient, createWalletGuard, parseDeploymentManifest, parseVerificationArtifacts, switchBesuNetwork, type Eip1193Provider } from "./integration.ts";
+import { formatEther } from "viem";
 import { createWorkspaceView, shortId } from "./workspace.ts";
 import { createTransactionController } from "./transactions.ts";
 import { createAccessActions } from "./access.ts";
@@ -20,11 +21,13 @@ export async function mountWalletPage(config: {
   const blocked = element("network-blocked");
   const verified = element("network-ok");
   const walletMenu = element("wallet-menu") as HTMLDetailsElement;
+  const switchButton = element("switch-network") as HTMLButtonElement;
   let access: ReturnType<typeof createAccessView> | undefined;
   const workspace = createWorkspaceView({
     document, fetchImpl, storage: config.storage,
     onProfile: (profile, role) => access?.setProfile(profile, role),
     onAccess: (action, fields) => access?.open(action, fields),
+    onSuggestions: (records, clinicians) => access?.setSuggestions(records, clinicians),
   });
   let disposed = false;
   let teardown = () => workspace.destroy();
@@ -32,6 +35,7 @@ export async function mountWalletPage(config: {
   document.defaultView?.addEventListener("pagehide", dispose, { once: true });
   const friendlyError = (error: unknown) => {
     const message = error instanceof Error ? error.message : "";
+    if ((error as { code?: number } | undefined)?.code === 4001) return "Permintaan wallet dibatalkan. Pilih Hubungkan wallet untuk mencoba lagi.";
     if (/Expected Besu chain ID/.test(message)) return "Jaringan wallet tidak sesuai. Pilih Besu Lokal (1337), lalu hubungkan kembali.";
     if (/wallet_disconnected/.test(message)) return "Wallet terputus. Hubungkan kembali untuk membuka ruang kerja pribadi.";
     if (/bytecode|artifact|registry reference|deployment|genesis/i.test(message)) return "Identitas kontrak tidak sesuai deployment. Periksa build, manifest, dan jaringan Besu.";
@@ -45,9 +49,10 @@ export async function mountWalletPage(config: {
     blocked.textContent = reason;
     verified.style.display = "none";
     verified.hidden = true;
+    switchButton.hidden = !/Jaringan wallet tidak sesuai|Identitas kontrak tidak sesuai/.test(reason);
   };
   const clearWallet = () => {
-    for (const id of ["wallet-account", "wallet-chain", "wallet-roles", "wallet-credential"]) element(id).textContent = "—";
+    for (const id of ["wallet-account", "wallet-chain", "wallet-roles", "wallet-credential", "wallet-balance"]) element(id).textContent = "—";
     walletMenu.hidden = true;
     walletMenu.open = false;
     connectButton.hidden = false;
@@ -74,7 +79,12 @@ export async function mountWalletPage(config: {
     element("genesis-hash").textContent = manifest.genesisHash;
     element("registry-address").textContent = manifest.contracts.ParticipantRegistry;
     element("controller-address").textContent = manifest.contracts.MedicalAccessController;
-    if (!provider) throw new Error("MetaMask tidak terdeteksi di browser.");
+    if (!provider) {
+      element("install-wallet").hidden = false;
+      element("retry-wallet").hidden = false;
+      element("retry-wallet").addEventListener("click", () => document.defaultView?.location.reload());
+      throw new Error("MetaMask tidak terdeteksi di browser.");
+    }
 
     const guard = createWalletGuard({ provider, manifest, artifacts, rpcUrl: settings.rpcUrl, fetchImpl });
     const transactions = createTransactionController({ provider, guard, rpcUrl: settings.rpcUrl, onChange(state) {
@@ -89,6 +99,9 @@ export async function mountWalletPage(config: {
         reverted: "Transaksi gagal dieksekusi oleh kontrak.", failed: "Transaksi belum dikirim. Periksa wallet dan jaringan.",
       };
       toast.textContent = state.message ?? messages[state.status];
+      if (state.hash) toast.append(document.createElement("br"), document.createTextNode(`Transaksi ${state.hash}`));
+      if (state.blockNumber) toast.append(document.createElement("br"), document.createTextNode(`Blok ${state.blockNumber}`));
+      if (state.objectId) toast.append(document.createElement("br"), document.createTextNode(`ID ${state.objectId}`));
     } });
     access = createAccessView({
       document, actions: createAccessActions({ guard, transactions, rpcUrl: settings.rpcUrl, gatewayUrl: settings.gatewayUrl }),
@@ -96,18 +109,23 @@ export async function mountWalletPage(config: {
     });
     let generation = 0;
     let destroyed = false;
+    const sessionKey = "rme:wallet-session";
     let connected = false;
+    try { connected = config.storage?.getItem(sessionKey) === "connected"; } catch { /* Optional storage. */ }
+    const remember = (value: string) => { try { config.storage?.setItem(sessionKey, value); } catch { /* Optional storage. */ } };
     async function refresh(requestAccounts = false) {
       if (destroyed) return;
       const current = ++generation;
       connectButton.disabled = true;
       clearWallet();
+      transactions.setAccount();
       workspace.setProfile();
       showBlocked("Memverifikasi wallet, bytecode, dan deployment...");
       try {
         const status = await (requestAccounts ? guard.connect() : guard.inspect());
         if (current !== generation || destroyed) return;
         element("wallet-account").textContent = status.account;
+        transactions.setAccount(status.account);
         element("wallet-short").textContent = shortId(status.account);
         element("wallet-chain").textContent = String(status.verified.rpcChainId);
         element("wallet-roles").textContent = status.participant.eligibleRoles.join(", ") || "Tidak ada role eligible";
@@ -115,6 +133,11 @@ export async function mountWalletPage(config: {
           ? `${status.participant.active ? "Aktif" : "Nonaktif"}; validUntil ${status.participant.validUntil}` : "Belum terdaftar";
         workspace.setProfile(status.participant);
         connected = true;
+        remember("connected");
+        void createFrontendPublicClient(settings.rpcUrl).getBalance({ address: status.account }).then((balance) => {
+          if (current === generation && !destroyed) element("wallet-balance").textContent = `${formatEther(balance)} ETH`;
+        }).catch(() => {});
+        switchButton.hidden = true;
         walletMenu.hidden = false;
         connectButton.hidden = true;
         blocked.style.display = "none";
@@ -128,29 +151,45 @@ export async function mountWalletPage(config: {
         if (current === generation && !destroyed) connectButton.disabled = false;
       }
     }
-    const connect = () => { void refresh(true); };
+    const connect = () => { connected = true; void refresh(true); };
     const invalidate = () => { if (connected) void refresh(false); };
+    const switchNetwork = async () => {
+      connected = true;
+      switchButton.disabled = true;
+      try { await switchBesuNetwork(provider, settings.rpcUrl); await refresh(false); }
+      catch { showBlocked("Jaringan wallet tidak sesuai. Gunakan Besu Lokal (1337), RPC " + settings.rpcUrl + "."); }
+      finally { switchButton.disabled = false; }
+    };
     const disconnect = () => {
       generation += 1;
       connected = false;
+      remember("disconnected");
       clearWallet();
+      transactions.setAccount();
       workspace.setProfile();
       connectButton.disabled = false;
       showBlocked("Tampilan umum. Hubungkan wallet untuk ruang kerja pribadi.");
     };
     connectButton.addEventListener("click", connect);
+    switchButton.addEventListener("click", switchNetwork);
     provider.on?.("chainChanged", invalidate);
     provider.on?.("accountsChanged", invalidate);
+    provider.on?.("connect", invalidate);
+    provider.on?.("disconnect", invalidate);
     element("disconnect-wallet").addEventListener("click", disconnect);
     showBlocked("Hubungkan MetaMask untuk memverifikasi wallet dan deployment.");
     connectButton.disabled = false;
+    if (connected) void refresh(false);
     teardown = () => {
       destroyed = true;
       generation += 1;
       connectButton.removeEventListener("click", connect);
+      switchButton.removeEventListener("click", switchNetwork);
       element("disconnect-wallet").removeEventListener("click", disconnect);
       provider.removeListener?.("chainChanged", invalidate);
       provider.removeListener?.("accountsChanged", invalidate);
+      provider.removeListener?.("connect", invalidate);
+      provider.removeListener?.("disconnect", invalidate);
       guard.destroy();
       access?.destroy();
       workspace.destroy();

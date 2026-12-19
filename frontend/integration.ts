@@ -109,8 +109,8 @@ export interface WalletParticipantStatus {
 
 export interface Eip1193Provider {
   request(args: { method: string; params?: readonly unknown[] | object }): Promise<unknown>;
-  on?(event: "chainChanged" | "accountsChanged", listener: (payload: unknown) => void): void;
-  removeListener?(event: "chainChanged" | "accountsChanged", listener: (payload: unknown) => void): void;
+  on?(event: "chainChanged" | "accountsChanged" | "connect" | "disconnect", listener: (payload: unknown) => void): void;
+  removeListener?(event: "chainChanged" | "accountsChanged" | "connect" | "disconnect", listener: (payload: unknown) => void): void;
 }
 
 const ROLE_NAMES: readonly ApplicationRoleName[] = [
@@ -403,6 +403,11 @@ export function createWalletGuard(config: {
     }
     const revision = walletRevision;
     const account = currentAccount;
+    const walletGenesis = await config.provider.request({ method: "eth_getBlockByNumber", params: ["0x0", false] });
+    if (!isObject(walletGenesis) || typeof walletGenesis.hash !== "string"
+      || walletGenesis.hash.toLowerCase() !== parsedManifest.genesisHash) {
+      throw new Error("Wallet genesis hash does not match the deployment manifest");
+    }
     const verified = await verifyLiveDeployment({
       artifacts,
       manifest: parsedManifest,
@@ -554,4 +559,21 @@ export function createWalletGuard(config: {
       config.provider.removeListener?.("accountsChanged", onAccountsChanged);
     },
   };
+}
+
+export async function switchBesuNetwork(provider: Eip1193Provider, rpcUrl: string) {
+  if (!["http://127.0.0.1:8545", "http://localhost:8545"].includes(rpcUrl)) throw new Error("Invalid local Besu RPC");
+  const switchChain = () => provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: BESU_CHAIN_ID_HEX }] });
+  try {
+    await switchChain();
+  } catch (error) {
+    const code = (error as { code?: number; data?: { originalError?: { code?: number } } })?.code;
+    const original = (error as { data?: { originalError?: { code?: number } } })?.data?.originalError?.code;
+    if (code !== 4902 && original !== 4902) throw error;
+    await provider.request({ method: "wallet_addEthereumChain", params: [{
+      chainId: BESU_CHAIN_ID_HEX, chainName: "RME Besu Local", rpcUrls: [rpcUrl],
+      nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+    }] });
+    if (await provider.request({ method: "eth_chainId" }) !== BESU_CHAIN_ID_HEX) await switchChain();
+  }
 }

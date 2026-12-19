@@ -1,6 +1,7 @@
 import type { WalletParticipantStatus } from "./integration.ts";
-import type { AccessAction, AccessRole, createAccessActions } from "./access.ts";
+import { parseEmergencyHandoff, prepareReviewReport, type AccessAction, type AccessRole, type createAccessActions } from "./access.ts";
 import type { TransactionState } from "./transactions.ts";
+import type { IndexedRecord, Workspace } from "../audit/types.ts";
 
 const labels: Record<AccessAction, string> = {
   grant: "Beri izin baca",
@@ -61,6 +62,18 @@ export function createAccessView(config: {
   let session = new AbortController();
   let busy = false;
   let available: AccessAction[] = [];
+  let countdown: ReturnType<typeof setInterval> | undefined;
+  let records: IndexedRecord[] = [];
+  let clinicians: NonNullable<Workspace["clinicians"]> = [];
+
+  function updateSuggestions() {
+    const lists = [["recordId", records.filter((item) => item.active).map((item) => ({ value: item.recordId, label: `Kategori ${item.categoryCode}` }))],
+      ["clinician", clinicians.map((item) => ({ value: item.account, label: "Tenaga medis terdaftar" }))]] as const;
+    for (const [name, options] of lists) {
+      const list = fieldset.querySelector<HTMLDataListElement>(`#suggest-${name}`);
+      if (list) list.replaceChildren(...options.map(({ value, label }) => { const option = document.createElement("option"); option.value = value; option.label = label; return option; }));
+    }
+  }
 
   function show(message: string) {
     status.textContent = message;
@@ -84,11 +97,39 @@ export function createAccessView(config: {
   }
 
   function renderFields(prefill: Record<string, string> = {}) {
+    clearInterval(countdown);
     const action = select.value as AccessAction;
     fieldset.replaceChildren();
     help.textContent = descriptions[action] ?? "";
     help.hidden = !help.textContent;
     if (!available.includes(action)) return;
+    if (action === "request") {
+      const label = document.createElement("label");
+      label.textContent = "Handoff JSON dari operator fasilitas (opsional untuk input manual)";
+      const input = document.createElement("textarea");
+      input.name = "handoff"; input.value = prefill.handoff ?? ""; input.maxLength = 4_096;
+      label.append(input);
+      const importButton = document.createElement("button");
+      importButton.type = "button"; importButton.className = "button button-secondary"; importButton.textContent = "Isi dari handoff";
+      importButton.addEventListener("click", () => {
+        try {
+          if (!profile) return;
+          const data = parseEmergencyHandoff(input.value, profile.account);
+          if (data.expires <= Date.now()) throw new Error("Assessment fasilitas kedaluwarsa. Minta handoff baru.");
+          renderFields({ handoff: input.value, patient: data.patient, recordIds: data.recordId, encounter: data.encounter,
+            evidence: data.evidence, reason: "1", duration: "300" });
+          show("Handoff dimuat. Periksa scope, lalu konfirmasikan di wallet.");
+        } catch (error) { show(error instanceof Error ? error.message : "Handoff tidak valid."); }
+      });
+      label.append(importButton);
+      if (prefill.handoff && profile) {
+        const expiry = parseEmergencyHandoff(prefill.handoff, profile.account).expires;
+        const validity = document.createElement("span");
+        const renderTime = () => { validity.textContent = `Assessment: ${Math.max(0, Math.ceil((expiry - Date.now()) / 1_000))} detik tersisa · batas keputusan kontrak 120 detik · akses maksimal 900 detik`; };
+        renderTime(); countdown = setInterval(renderTime, 1_000); label.append(validity);
+      }
+      fieldset.append(label);
+    }
     if (action === "read") {
       const label = document.createElement("label");
       label.textContent = "Jenis akses";
@@ -111,9 +152,14 @@ export function createAccessView(config: {
       input.spellcheck = false;
       if (input.tagName === "INPUT" && field.type) (input as HTMLInputElement).type = field.type;
       input.value = prefill[field.name] ?? field.value ?? "";
+      if (action === "request" && prefill.handoff && ["patient", "recordIds", "encounter", "evidence"].includes(field.name)) input.readOnly = true;
       if (field.max) input.maxLength = field.max;
       if (field.numeric) input.inputMode = "numeric";
       label.append(input);
+      if (input.tagName === "INPUT" && ["recordId", "clinician"].includes(field.name)) {
+        const list = document.createElement("datalist"); list.id = `suggest-${field.name}`;
+        input.setAttribute("list", list.id); label.append(list);
+      }
       fieldset.append(label);
     }
     if (action === "review") {
@@ -127,8 +173,27 @@ export function createAccessView(config: {
       verdict.add(new Option("Dugaan penyalahgunaan", "1"));
       label.append(verdict);
       fieldset.append(label);
+      const reportLabel = document.createElement("label");
+      reportLabel.textContent = "Laporan tinjauan (disimpan di luar chain)";
+      const report = document.createElement("textarea"); report.name = "report"; report.maxLength = 8_000;
+      reportLabel.append(report);
+      const generate = document.createElement("button"); generate.type = "button"; generate.className = "button button-secondary"; generate.textContent = "Buat komitmen laporan";
+      const download = document.createElement("button"); download.type = "button"; download.className = "button button-secondary"; download.textContent = "Unduh laporan JSON";
+      const reportData = () => prepareReviewReport((form.elements.namedItem("id") as HTMLInputElement).value, profile!.account, verdict.value, report.value);
+      generate.addEventListener("click", () => {
+        try { (form.elements.namedItem("commitment") as HTMLInputElement).value = reportData().commitment; show("Komitmen siap. Unduh laporan untuk menyimpan isi di luar chain."); }
+        catch (error) { show((error as Error).message); }
+      });
+      download.addEventListener("click", () => {
+        try {
+          const data = reportData(); const url = URL.createObjectURL(new Blob([data.report], { type: "application/json" }));
+          const link = document.createElement("a"); link.href = url; link.download = "rme-review.json"; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1_000);
+        } catch (error) { show((error as Error).message); }
+      });
+      reportLabel.append(generate, download); fieldset.append(reportLabel);
     }
     submit.textContent = labels[action];
+    updateSuggestions();
     updateControls();
   }
 
@@ -156,6 +221,12 @@ export function createAccessView(config: {
         (message) => { if (!signal.aborted) show(message); });
       if (signal.aborted) return;
       show(result.message);
+      if (result.objectId && action === "request") {
+        select.value = "status";
+        renderFields({ id: result.objectId });
+        const follow = document.createElement("button"); follow.type = "button"; follow.className = "button button-secondary"; follow.textContent = `Pantau permintaan #${result.objectId}`;
+        follow.addEventListener("click", () => { open("status", { id: result.objectId! }); submit.click(); }); nextActions.append(follow);
+      }
       if (result.request) {
         const request = result.request;
         const button = (label: string, run: () => void) => {
@@ -195,9 +266,13 @@ export function createAccessView(config: {
       if (result.payload && section.open) {
         try {
           const decoded = new TextDecoder("utf-8", { fatal: true }).decode(result.payload);
-          const pre = document.createElement("pre");
-          pre.textContent = decoded;
-          payload.append(pre);
+          let record: unknown;
+          try { record = JSON.parse(decoded); } catch { /* Other record formats retain the original text. */ }
+          if (record && typeof record === "object" && "synthetic" in record && record.synthetic === true && "note" in record && typeof record.note === "string") {
+            const title = document.createElement("h3"); title.textContent = "Rekam medis sintetis";
+            const caption = document.createElement("p"); caption.textContent = "Catatan klinis";
+            const pre = document.createElement("pre"); pre.textContent = record.note; payload.append(title, caption, pre);
+          } else { const pre = document.createElement("pre"); pre.textContent = decoded; payload.append(pre); }
         } catch {
           const download = document.createElement("button");
           download.type = "button";
@@ -285,7 +360,8 @@ export function createAccessView(config: {
       renderFields();
     },
     open,
+    setSuggestions(nextRecords: IndexedRecord[], nextClinicians: NonNullable<Workspace["clinicians"]>) { records = nextRecords; clinicians = nextClinicians; updateSuggestions(); },
     onTransaction: updateControls,
-    destroy() { session.abort(); clearResult(); },
+    destroy() { session.abort(); clearInterval(countdown); clearResult(); },
   };
 }

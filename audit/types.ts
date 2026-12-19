@@ -23,6 +23,23 @@ export interface IndexedRequest {
   status: number;
 }
 
+export interface IndexedConsent {
+  consentId: string;
+  patient: string;
+  clinician: string;
+  recordId: string;
+  expiresAt: number;
+  revoked: boolean;
+  transactionHash: string;
+  status: "active" | "revoked" | "expired";
+}
+
+export interface RequestSummary extends IndexedRequest {
+  decisionDeadline: number;
+  transactionHash: string;
+  effectiveStatus: "pending" | "rejected" | "active" | "closed" | "expired";
+}
+
 export interface AuditEvent {
   id: string;
   name: string;
@@ -79,10 +96,13 @@ export interface AuditReader {
 
 export interface Workspace {
   domain: IndexDomain;
-  status: { lastBlock: string; updatedAt: number; stale: boolean; error: string | null };
+  status: { lastBlock: string; updatedAt: number; stale: boolean; error: string | null; chainTimestamp?: number };
   stats: { records: number; events: number; requests: number; activeRequests: number };
   records: { items: IndexedRecord[]; total: number; page: number; pages: number };
   history: { items: AuditEvent[]; total: number; page: number; pages: number };
+  consents?: { items: IndexedConsent[]; total: number; page: number; pages: number };
+  requests?: { items: RequestSummary[]; total: number; page: number; pages: number };
   reviews?: { items: AuditReviewItem[]; total: number; page: number; pages: number };
   notifications: { items: AuditEvent[]; total: number };
+  clinicians?: { account: string; facilityId: string }[];
 }

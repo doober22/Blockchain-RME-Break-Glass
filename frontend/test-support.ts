@@ -35,6 +35,7 @@ export function createMockRpcTransport(config: {
   return custom({
     async request({ method, params }) {
       if (method === "eth_chainId") return chainIdHex;
+      if (method === "eth_getBalance") return toHex(10n ** 18n);
       if (method === "eth_getBlockByNumber") {
         const [tag] = params as [string];
         const isGenesis = tag === "0x0";

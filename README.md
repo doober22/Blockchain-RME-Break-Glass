@@ -88,7 +88,7 @@ node --env-file=secrets/demo-gateway.env gateway/main.ts
 npm run frontend:start
 ```
 
-Frontend tersedia di `http://127.0.0.1:3000`. Gunakan kembali deployment yang sama saat mengulang demo. Untuk membuat assessment darurat, jalankan `npm run demo:encounter -- approve` atau `npm run demo:encounter -- deny` tepat sebelum mengirim request. Lihat [User Guide](docs/user-guide.md) untuk langkah operator, pengaturan environment, dan detail input.
+Frontend tersedia di `http://127.0.0.1:3000`. Portal operator fasilitas tersedia di `http://127.0.0.1:8090/operator`. Jalankan `demo:prepare` untuk menyiapkan kredensial operator di `secrets/demo-facility.env`, lalu mulai API fasilitas dengan file environment tersebut. Operator membuat assessment sintetis dan menyalin handoff ke form tenaga medis sebelum batas waktu. CLI `npm run demo:encounter -- approve` atau `npm run demo:encounter -- deny` tetap tersedia. Gunakan kembali deployment yang sama saat mengulang demo. Lihat [User Guide](docs/user-guide.md) untuk langkah semua role dan detail input.
 
 Manifest hasil deployment tersimpan di `smart-contract/deployments/1337.json`. Opsi `--redeploy` membuat deployment baru dan mengganti manifest lokal. Gunakan ketika menyiapkan chain demo baru. Untuk berhenti, hentikan layanan lalu jalankan `npm run chain:stop`.
 

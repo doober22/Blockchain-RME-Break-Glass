@@ -1,4 +1,4 @@
-import { getAddress, parseAbi, zeroAddress, zeroHash } from "viem";
+import { getAddress, keccak256, parseAbi, toHex, zeroAddress, zeroHash } from "viem";
 import {
   createFrontendPublicClient, type Address, type Hash, type WalletParticipantStatus, type createWalletGuard,
 } from "./integration.ts";
@@ -24,6 +24,7 @@ type Fields = Record<string, string>;
 type Session = { profile: WalletParticipantStatus; role: AccessRole; signal: AbortSignal };
 type Result = {
   message: string;
+  objectId?: string;
   payload?: Uint8Array;
   request?: {
     id: string; recordIds: readonly Hash[]; canClose: boolean; canRead: boolean;
@@ -59,6 +60,25 @@ function integer(value: string, label: string, max: bigint, min = 1n) {
 
 const uint256 = (1n << 256n) - 1n;
 const id = (value: string) => integer(value, "ID", uint256);
+
+export function parseEmergencyHandoff(raw: string, account: string) {
+  let data: Record<string, unknown>;
+  try { data = JSON.parse(raw); } catch { throw new Error("Handoff harus berupa JSON dari operator fasilitas."); }
+  if (!data || typeof data !== "object") throw new Error("Handoff tidak valid.");
+  const clinician = address(String(data.clinician ?? ""), "Alamat tenaga medis");
+  if (!same(clinician, account)) throw new Error("Handoff ditujukan untuk wallet tenaga medis lain.");
+  const expires = Date.parse(String(data.validUntil ?? ""));
+  if (!Number.isFinite(expires)) throw new Error("Batas waktu assessment tidak valid.");
+  return { patient: address(String(data.patient ?? ""), "Alamat pasien"), recordId: hash(String(data.recordId ?? ""), "ID rekam medis"),
+    encounter: hash(String(data.encounterId ?? ""), "ID encounter"), evidence: hash(String(data.evidenceCommitment ?? ""), "Komitmen bukti"), expires };
+}
+
+export function prepareReviewReport(requestId: string, reviewer: string, verdict: string, text: string) {
+  const report = JSON.stringify({ schemaVersion: 1, requestId: id(requestId).toString(), reviewer: address(reviewer, "Auditor").toLowerCase(),
+    verdict: Number(integer(verdict, "Hasil tinjauan", 1n, 0n)), report: text.trim() });
+  if (!text.trim()) throw new Error("Isi laporan tinjauan terlebih dahulu.");
+  return { report, commitment: keccak256(toHex(report)) };
+}
 
 export function createAccessActions(config: {
   guard: ReturnType<typeof createWalletGuard>;
@@ -97,9 +117,9 @@ export function createAccessActions(config: {
     const atHead = { ...target, blockNumber: verified.blockNumber };
     const send = async (functionName: string, args: readonly unknown[], success: string) => {
       const state = await transactions.send({ contract, abi, functionName, args, expectedAccount: account, signal: session.signal });
-      const message = state.status === "confirmed" ? success : state.message
+      const message = state.status === "confirmed" ? `${success}${state.objectId ? ` ID: #${state.objectId}.` : ""}${state.blockNumber ? ` Blok ${state.blockNumber}.` : ""}${state.hash ? ` Transaksi ${state.hash}.` : ""}` : state.message
         ?? "Transaksi dibatalkan oleh kontrak. Periksa status dan parameter sebelum mencoba lagi.";
-      return { message };
+      return { message, objectId: state.objectId };
     };
 
     switch (action) {
@@ -128,6 +148,13 @@ export function createAccessActions(config: {
         }
         const encounter = hash(fields.encounter, "ID encounter");
         const evidence = hash(fields.evidence, "Komitmen bukti");
+        if (fields.handoff) {
+          const handoff = parseEmergencyHandoff(fields.handoff, account);
+          if (handoff.expires <= Number(verified.blockTimestamp) * 1_000) throw new Error("Assessment fasilitas kedaluwarsa. Minta handoff baru.");
+          if (!same(patient, handoff.patient) || scope.length !== 1 || scope[0] !== handoff.recordId || encounter !== handoff.encounter || evidence !== handoff.evidence) {
+            throw new Error("Field permintaan tidak sesuai handoff fasilitas.");
+          }
+        }
         const reason = integer(fields.reason, "Kode alasan", 65_535n);
         const duration = integer(fields.duration, "Durasi detik", 900n);
         return send("requestEmergency", [patient, scope.sort(), encounter, Number(reason), evidence, duration],
@@ -157,6 +184,9 @@ export function createAccessActions(config: {
           if (review?.exists) throw new Error("Tinjauan untuk permintaan ini sudah tercatat.");
           const verdict = integer(fields.verdict, "Hasil tinjauan", 1n, 0n);
           const commitment = hash(fields.commitment, "Komitmen laporan");
+          if (fields.report && prepareReviewReport(fields.id, account, fields.verdict, fields.report).commitment !== commitment) {
+            throw new Error("Komitmen tidak sesuai laporan. Buat ulang komitmen.");
+          }
           const success = verdict === 1n && request.status === 2
             ? "Dugaan penyalahgunaan terkonfirmasi. Kontrak menutup grant yang masih aktif."
             : "Tinjauan terkonfirmasi. Periksa status untuk melihat hasil yang tercatat.";

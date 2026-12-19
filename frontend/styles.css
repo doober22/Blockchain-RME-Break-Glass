@@ -235,6 +235,11 @@ details[open] > summary .expand-icon { transform: rotate(180deg); }
   border-radius: 8px;
 }
 .row-action { margin: 0 16px 14px; }
+.role-actions:not([hidden]) { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+.wallet-status button, .wallet-status a { margin-left: 8px; }
+.toast { overflow-wrap: anywhere; max-width: min(560px, calc(100vw - 28px)); }
+#access-payload h3 { margin-bottom: 4px; }
+#facility-operator { text-decoration: none; }
 @media (max-width: 520px) {
   .access-fields { grid-template-columns: minmax(0, 1fr); }
 }
